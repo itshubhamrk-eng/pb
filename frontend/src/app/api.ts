@@ -4,11 +4,15 @@ import { Router } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 
 export interface User { username: string; role: 'owner' | 'staff' }
-export interface Staff { id: number; name: string; job: string; type: 'monthly' | 'daily'; rate: number; advance: number; installment: number }
+export interface Staff { id: number; name: string; job: string; type: 'monthly' | 'daily'; rate: number; advance: number; installment: number;
+  phone: string; address: string; joiningDate: string | null; exitDate: string | null;
+  emergencyName: string; emergencyPhone: string; active: boolean; shiftId: number | null }
+export interface Shift { id: number; name: string; start: string; end: string; graceMinutes: number; weeklyOff: number | null }
 export interface Days { present: number; late: number; half: number; absent: number; leave: number; otHours: number }
 export interface Slip { base: number; overtime: number; fine: number; advance: number; net: number; days: Days }
-export interface PayRow { id: number; name: string; paid: boolean; advanceDue: number; slip: Slip }
-export interface Mark { status?: string; otHours?: number; checkIn?: string; pending?: string }
+export interface PayRow { id: number; name: string; paid: boolean; active: boolean; advanceDue: number; slip: Slip }
+export interface Mark { status?: string; otHours?: number; checkIn?: string; checkOut?: string; workedMinutes?: number; requestedAt?: string; pending?: string; note?: string }
+export const hours = (m: number) => `${Math.floor(m / 60)}h ${m % 60}m`;
 
 export const NAMES: Record<string, string> = { P: 'Present', L: 'Late', H: 'Half', A: 'Absent', V: 'Leave' };
 const pad = (n: number) => String(n).padStart(2, '0');

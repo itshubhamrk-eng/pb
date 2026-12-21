@@ -1,7 +1,9 @@
-package com.staffbook;
+package com.staffbook.payroll;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import java.time.LocalDate;
+import java.time.YearMonth;
 import org.junit.jupiter.api.Test;
 
 class PayrollTest {
@@ -28,5 +30,16 @@ class PayrollTest {
   @Test
   void distanceInMetres() {
     assertEquals(111, Payroll.distance(0, 0, 0.001, 0), 1);
+  }
+
+  @Test
+  void joiningOrLeavingMidMonthLimitsMonthlyPay() {
+    var month = YearMonth.of(2026, 12);
+    assertEquals(30, PayrollService.employedDays(null, null, month));
+    assertEquals(17, PayrollService.employedDays(LocalDate.of(2026, 12, 15), null, month));
+    assertEquals(10, PayrollService.employedDays(null, LocalDate.of(2026, 12, 10), month));
+    assertEquals(0, PayrollService.employedDays(LocalDate.of(2027, 1, 1), null, month));
+    var none = new Payroll.Days(0, 0, 0, 0, 0, 0);
+    assertEquals(6000, Payroll.slip(true, 18000, 0, 0, 50, none, 10).net());
   }
 }

@@ -1,4 +1,6 @@
-package com.staffbook;
+package com.staffbook.identity;
+
+import static com.staffbook.common.Errors.bad;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -22,13 +24,13 @@ import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 @RequestMapping("/api")
-class AuthController {
-  record Credentials(String username, String password) {
-    String name() {
+public class AuthController {
+  public record Credentials(String username, String password) {
+    public String name() {
       return username == null ? "" : username.trim().toLowerCase();
     }
 
-    void check() {
+    public void check() {
       if (!name().matches("[a-z0-9._-]{3,30}")) throw bad("Username: 3 to 30 letters, numbers, dot, dash");
       if (password == null || password.length() < 8 || password.length() > 72) throw bad("Password needs 8 to 72 characters");
     }
@@ -44,10 +46,6 @@ class AuthController {
     this.encoder = encoder;
     this.users = users;
     this.redis = redis;
-  }
-
-  static ResponseStatusException bad(String message) {
-    return new ResponseStatusException(HttpStatus.BAD_REQUEST, message);
   }
 
   private boolean needsSetup() {

@@ -1,6 +1,9 @@
-package com.staffbook;
+package com.staffbook.admin;
 
-import static com.staffbook.AuthController.bad;
+import static com.staffbook.common.Errors.bad;
+
+import com.staffbook.common.Audit;
+import com.staffbook.common.Store;
 
 import java.io.IOException;
 import java.net.URI;
@@ -20,17 +23,21 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api")
 class BackupController {
   // Parents before children, so inserts satisfy foreign keys.
-  private static final List<String> TABLES = List.of("staff", "attendance", "advances", "payslips", "settings");
+  private static final List<String> TABLES = List.of("shift", "staff", "attendance", "advances", "payslips", "settings", "holiday", "punch");
+  // Added later, so older backup files do not have them.
+  private static final List<String> OPTIONAL = List.of("shift", "holiday", "punch");
 
   private final Store store;
+  private final Audit audit;
   private final Path dir;
   private final String mysqldump;
   private final String url;
   private final String password;
 
-  BackupController(Store store, @Value("${app.backup.dir}") Path dir, @Value("${app.backup.mysqldump}") String mysqldump,
+  BackupController(Store store, Audit audit, @Value("${app.backup.dir}") Path dir, @Value("${app.backup.mysqldump}") String mysqldump,
       @Value("${spring.datasource.url}") String url, @Value("${spring.datasource.password}") String password) {
     this.store = store;
+    this.audit = audit;
     this.dir = dir;
     this.mysqldump = mysqldump;
     this.url = url;
@@ -71,7 +78,7 @@ class BackupController {
     for (String table : TABLES) out.put(table, store.db.sql("SELECT * FROM " + table).query().listOfRows().stream()
         .map(row -> {
           var copy = new LinkedHashMap<String, Object>(row);
-          copy.replaceAll((k, v) -> v instanceof java.sql.Date d ? d.toString() : v);
+          copy.replaceAll((k, v) -> v instanceof java.sql.Date || v instanceof java.time.temporal.Temporal ? v.toString() : v);
           return copy;
         }).toList());
     return out;
@@ -80,7 +87,7 @@ class BackupController {
   @PostMapping("/restore")
   @Transactional(rollbackFor = Exception.class)
   void restore(@RequestBody Map<String, List<Map<String, Object>>> data) throws Exception {
-    if (!data.keySet().containsAll(TABLES)) throw bad("Not a StaffBook backup file");
+    if (!data.keySet().containsAll(TABLES.stream().filter(t -> !OPTIONAL.contains(t)).toList())) throw bad("Not a StaffBook backup file");
     dump("before-restore-" + System.currentTimeMillis());
     // Staff logins are removed with their staff rows, so put back the ones whose staff are restored.
     var logins = store.db.sql("SELECT username, password_hash, staff_id FROM users WHERE role = 'STAFF'").query().listOfRows();
@@ -89,7 +96,7 @@ class BackupController {
       for (String table : TABLES) {
         var columns = store.db.sql("SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ?")
             .param(table).query(String.class).list();
-        for (var row : data.get(table)) {
+        for (var row : data.getOrDefault(table, List.of())) {
           // Column names come from the database, never from the uploaded file.
           var use = columns.stream().filter(row::containsKey).toList();
           store.db.sql("INSERT INTO " + table + " (" + String.join(",", use) + ") VALUES ("
@@ -106,5 +113,6 @@ class BackupController {
           .params(login.get("username"), login.get("password_hash"), login.get("staff_id")).update();
     }
     store.changed();
+    audit.log("backup.restored", "all data", data.get("staff").size() + " staff");
   }
 }

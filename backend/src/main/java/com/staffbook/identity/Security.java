@@ -1,4 +1,4 @@
-package com.staffbook;
+package com.staffbook.identity;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;

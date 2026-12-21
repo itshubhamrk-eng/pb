@@ -1,21 +1,29 @@
 import { Component, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import { Api, Slip, Staff, money } from './api';
+import { ActivatedRoute, RouterLink } from '@angular/router';
+import { Api, Slip, Staff, money, today } from './api';
+import { EmployeeFields, details } from './details';
 
 interface Profile { staff: Staff; net: Slip; username: string | null }
 
 @Component({
-  imports: [FormsModule, RouterLink],
+  imports: [FormsModule, RouterLink, EmployeeFields],
   template: `
     @if (profile(); as p) {
       <header><h1>{{ p.staff.name }}</h1><a class="btn small" routerLink="/home">Back</a></header>
-      <div class="card">{{ p.staff.job }}<br><span class="mu">{{ money(p.staff.rate) }} {{ p.staff.type }}</span></div>
+      <div class="card">{{ p.staff.job }}<br><span class="mu">{{ money(p.staff.rate) }} {{ p.staff.type }}</span>
+        @if (!p.staff.active) { <br><span class="wa">Left on {{ p.staff.exitDate }}</span> }</div>
+      <h2>Details</h2>
+      <form class="card" #e="ngForm" (ngSubmit)="edit(e.value)">
+        <employee-fields [staff]="p.staff" />
+        <button class="pri" [disabled]="e.invalid">Save details</button>
+      </form>
       <div class="card">
         <div class="row"><span>This month net</span><span>{{ money(p.net.net) }}</span></div>
         <div class="row"><span>Advance balance</span><span>{{ money(p.staff.advance) }}</span></div>
         <div class="row"><span>Recovery per month</span><span>{{ money(p.staff.installment) }}</span></div>
       </div>
+      @if (p.staff.active) {
       <h2>Give advance</h2>
       <form class="card" #a="ngForm" (ngSubmit)="advance(a.value); a.resetForm()">
         <label>Amount</label><input name="amount" type="number" min="1" ngModel required>
@@ -29,14 +37,20 @@ interface Profile { staff: Staff; net: Slip; username: string | null }
         <label>Password</label><input name="password" type="password" [(ngModel)]="password" autocomplete="new-password" required>
         <button class="pri">Save login</button>
       </form>
-      <button class="small no" (click)="remove(p.staff)">Remove staff</button>
+      <h2>Leaving</h2>
+      <div class="card"><label for="exit">Last working day</label><input id="exit" type="date" [max]="max" [(ngModel)]="exitDate">
+        <button class="pri" (click)="deactivate(p.staff)">Mark as left</button></div>
+      } @else {
+        <button class="pri" (click)="activate()">Bring back</button>
+      }
     }`,
 })
 export class StaffProfile {
   private api = inject(Api);
-  private router = inject(Router);
   private id = inject(ActivatedRoute).snapshot.paramMap.get('id');
   money = money;
+  max = today();
+  exitDate = today();
   profile = signal<Profile | null>(null);
   username = '';
   password = '';
@@ -58,9 +72,20 @@ export class StaffProfile {
     this.api.toast('Login saved');
   }
 
-  async remove(s: Staff) {
-    if (!confirm(`Remove ${s.name}? Their attendance, payslips and login are deleted.`)) return;
-    await this.api.call('DELETE', `/api/staff/${s.id}`);
-    await this.router.navigateByUrl('/home');
+  async edit(value: Record<string, unknown>) {
+    await this.api.call('PUT', `/api/staff/${this.id}`, details(value));
+    await this.load();
+    this.api.toast('Details saved');
+  }
+
+  async deactivate(s: Staff) {
+    if (!confirm(`Mark ${s.name} as left? Their history is kept and their login is removed.`)) return;
+    await this.api.call('POST', `/api/staff/${this.id}/deactivate`, { exitDate: this.exitDate || null });
+    await this.load();
+  }
+
+  async activate() {
+    await this.api.call('POST', `/api/staff/${this.id}/activate`, {});
+    await this.load();
   }
 }

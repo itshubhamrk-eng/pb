@@ -7,8 +7,15 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.time.LocalDate;
 import java.time.YearMonth;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -23,6 +30,28 @@ import org.springframework.jdbc.core.simple.JdbcClient;
         "spring.data.redis.database=1", "app.backup.dir=target/test-backups"})
 class ApiTest {
   static final String PASSWORD = "test-only-password";
+  static final ZoneId ZONE = ZoneId.of("Asia/Kolkata");
+  static Instant now;
+
+  /** Lets a test say what time it is. */
+  @TestConfiguration
+  static class TestClock {
+    @Bean
+    @Primary
+    Clock testClock() {
+      return new Clock() {
+        public ZoneId getZone() { return ZONE; }
+        public Clock withZone(ZoneId zone) { return this; }
+        public Instant instant() { return now; }
+      };
+    }
+  }
+
+  static final LocalDate TODAY = LocalDate.of(2026, 12, 21); // a Monday
+
+  static void time(int hour, int minute) {
+    now = TODAY.atTime(hour, minute).atZone(ZONE).toInstant();
+  }
 
   @LocalServerPort int port;
   @Autowired JdbcClient db;
@@ -30,7 +59,8 @@ class ApiTest {
 
   @BeforeEach
   void clean() {
-    for (String t : new String[] {"users", "staff"}) db.sql("DELETE FROM " + t).update();
+    time(9, 30);
+    for (String t : new String[] {"users", "staff", "shift", "holiday", "audit_log"}) db.sql("DELETE FROM " + t).update();
     db.sql("UPDATE settings SET late_fine = 50, radius = 100, shop_lat = NULL, shop_lng = NULL").update();
     redis.getConnectionFactory().getConnection().serverCommands().flushDb();
   }
@@ -74,7 +104,10 @@ class ApiTest {
     assertEquals(200, owner.login("/api/setup", "owner", PASSWORD));
     assertEquals(403, nobody.login("/api/setup", "other", PASSWORD));
 
-    var added = owner.send("POST", "/api/staff", "{\"name\":\"Amit\",\"job\":\"Helper\",\"type\":\"daily\",\"rate\":500}");
+    assertEquals(200, owner.status("POST", "/api/shifts",
+        "{\"name\":\"Day\",\"start\":\"09:00\",\"end\":\"18:00\",\"graceMinutes\":10,\"weeklyOff\":7}"));
+    String shift = owner.send("GET", "/api/shifts", null).body().replaceAll(".*\"id\":(\\d+).*", "$1");
+    var added = owner.send("POST", "/api/staff", "{\"details\":{\"name\":\"Amit\",\"job\":\"Helper\",\"phone\":\"98765 43210\",\"shiftId\":" + shift + "},\"pay\":{\"type\":\"daily\",\"rate\":500}}");
     assertEquals(200, added.statusCode(), added.body());
     String id = added.body().replaceAll(".*\"id\":(\\d+).*", "$1");
     assertEquals(200, owner.status("PUT", "/api/staff/" + id + "/login", "{\"username\":\"amit\",\"password\":\"" + PASSWORD + "\"}"));
@@ -90,17 +123,33 @@ class ApiTest {
     assertTrue(owner.send("GET", "/api/home", null).body().contains("location not verified"));
     assertEquals(200, owner.status("POST", "/api/checkins/" + id + "/approve", null));
     assertTrue(owner.send("GET", "/api/home", null).body().contains("\"present\":1"), "cache must be dropped");
+    assertTrue(owner.send("GET", "/api/home", null).body().contains("\"late\":1"), "09:30 is late for a 09:00 shift");
+    time(11, 0);
+    var out = staff.send("POST", "/api/me/checkout", "{}");
+    assertEquals(200, out.statusCode(), out.body());
+    assertTrue(out.body().contains("\"workedMinutes\":90") && out.body().contains("\"status\":\"H\""), out.body());
+    assertEquals(409, staff.status("POST", "/api/me/checkout", "{}"));
+    String day = "/api/attendance/" + TODAY + "/" + id;
+    String fix = "{\"status\":\"P\",\"otHours\":0,\"checkIn\":\"09:00\",\"checkOut\":\"18:00\"";
+    assertEquals(400, owner.status("PUT", day, fix + "}"), "a correction needs a reason");
+    assertEquals(200, owner.status("PUT", day, fix + ",\"reason\":\"Phone was off\"}"));
+    assertTrue(owner.send("GET", "/api/attendance/" + TODAY, null).body().contains("\"workedMinutes\":540"));
+    assertEquals(200, owner.status("PUT", "/api/staff/" + id, "{\"name\":\"Amit K\",\"job\":\"Cashier\",\"shiftId\":" + shift + "}"));
 
-    String month = YearMonth.now().toString();
+    String month = YearMonth.from(TODAY).toString();
     assertEquals(200, owner.status("POST", "/api/payroll/" + month + "/pay", null));
     assertEquals(200, owner.status("POST", "/api/payroll/" + month + "/pay", null));
     assertTrue(owner.send("GET", "/api/staff/" + id, null).body().contains("\"advance\":100"), "recovered once only");
-    assertEquals(409, owner.status("PUT", "/api/attendance/" + LocalDate.now() + "/" + id, "{\"status\":\"A\",\"otHours\":0}"));
+    assertEquals(409, owner.status("PUT", "/api/attendance/" + TODAY + "/" + id, "{\"status\":\"A\",\"otHours\":0}"));
 
     var backup = owner.send("GET", "/api/backup", null);
     assertEquals(200, backup.statusCode());
     assertFalse(backup.body().contains("password"));
-    assertEquals(200, owner.status("DELETE", "/api/staff/" + id, null));
+    assertEquals(200, owner.status("POST", "/api/staff/" + id + "/deactivate", "{}"));
+    assertEquals(401, staff.status("GET", "/api/me", null), "leaving removes the login");
+    assertTrue(owner.send("GET", "/api/payroll/" + month, null).body().contains("Amit K"), "history stays");
+    assertTrue(owner.send("GET", "/api/audit", null).body().contains("staff.deactivated"));
+    assertFalse(owner.send("GET", "/api/audit", null).body().contains(PASSWORD));
     var restored = owner.send("POST", "/api/restore", backup.body());
     assertEquals(200, restored.statusCode(), restored.body());
     assertTrue(owner.send("GET", "/api/home", null).body().contains("Amit"));

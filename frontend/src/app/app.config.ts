@@ -4,6 +4,7 @@ import { CanActivateFn, Router, Routes, provideRouter, withHashLocation } from '
 import { Api } from './api';
 import { Attendance } from './attendance';
 import { Login } from './auth';
+import { History } from './history';
 import { Home } from './home';
 import { MyPage } from './me';
 import { Pay } from './pay';
@@ -36,6 +37,7 @@ const routes: Routes = [
   { path: 'salary', component: Pay, canActivate: owner },
   { path: 'reports', component: Pay, canActivate: owner, data: { report: true } },
   { path: 'settings', component: Settings, canActivate: owner },
+  { path: 'history', component: History, canActivate: owner },
   { path: 'me', component: MyPage, canActivate: [only('staff')] },
   { path: '**', redirectTo: 'login' },
 ];

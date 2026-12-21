@@ -1,7 +1,8 @@
 import { Component, inject, signal } from '@angular/core';
-import { FormsModule } from '@angular/forms';
+import { FormsModule, NgForm } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { Api, Staff, money } from './api';
+import { EmployeeFields, details } from './details';
 
 interface Summary {
   present: number; absent: number; late: number; toPay: number; advances: number;
@@ -9,7 +10,7 @@ interface Summary {
 }
 
 @Component({
-  imports: [FormsModule, RouterLink],
+  imports: [FormsModule, RouterLink, EmployeeFields],
   host: { '(window:focus)': 'load()' },
   template: `
     <header><h1>Home</h1><a class="btn small" routerLink="/settings">Settings</a></header>
@@ -30,13 +31,15 @@ interface Summary {
       }
       <h2>Staff</h2>
       @for (s of d.staff; track s.id) {
+        @if (s.active || showLeft) {
         <div class="card row"><span>{{ s.name }}<br><span class="mu">{{ s.job }} · {{ money(s.rate) }} {{ s.type }}</span></span>
-          <a class="btn small" [routerLink]="['/staff', s.id]">Open</a></div>
+          <span>@if (!s.active) { <span class="mu">Left</span> } <a class="btn small" [routerLink]="['/staff', s.id]">Open</a></span></div>
+        }
       }
+      <button class="small" type="button" (click)="showLeft = !showLeft">{{ showLeft ? 'Hide' : 'Show' }} people who left</button>
       <h2>Add staff</h2>
-      <form class="card" #f="ngForm" (ngSubmit)="add(f.value); f.resetForm({ type: 'monthly' })">
-        <label>Name</label><input name="name" ngModel required maxlength="40">
-        <label>Job</label><input name="job" ngModel required maxlength="30">
+      <form class="card" #f="ngForm" (ngSubmit)="add(f)">
+        <employee-fields />
         <label>Salary type</label><select name="type" ngModel="monthly"><option value="monthly">Monthly</option><option value="daily">Daily</option></select>
         <label>Salary or daily wage (₹)</label><input name="rate" type="number" min="1" ngModel required>
         <button class="pri" [disabled]="f.invalid">Add staff</button>
@@ -46,14 +49,17 @@ interface Summary {
 export class Home {
   private api = inject(Api);
   money = money;
+  showLeft = false;
   data = signal<Summary | null>(null);
 
   constructor() { this.load(); }
 
   async load() { this.data.set(await this.api.call<Summary>('GET', '/api/home')); }
 
-  async add(value: object) {
-    await this.api.call('POST', '/api/staff', value);
+  async add(form: NgForm) {
+    const { type, rate, ...rest } = form.value;
+    await this.api.call('POST', '/api/staff', { details: details(rest), pay: { type, rate } });
+    form.resetForm({ type: 'monthly', shiftId: null });
     await this.load();
     this.api.toast('Staff added');
   }

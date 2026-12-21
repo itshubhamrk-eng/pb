@@ -2,11 +2,12 @@ import { Component, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { Api, download, locate, today } from './api';
+import { ScheduleSettings } from './schedule';
 
 interface Values { lateFine: number; radius: number; shopLat: number | null }
 
 @Component({
-  imports: [FormsModule, RouterLink],
+  imports: [FormsModule, RouterLink, ScheduleSettings],
   template: `
     <header><h1>Settings</h1><a class="btn small" routerLink="/home">Back</a></header>
     @if (values(); as v) {
@@ -19,6 +20,9 @@ interface Values { lateFine: number; radius: number; shopLat: number | null }
         <span class="mu">Set it while standing in the shop. Without it, check-ins need approval.</span>
         <button class="pri" (click)="setShop()">Use my current location</button></div>
     }
+    <schedule-settings />
+    <h2>Records</h2>
+    <a class="card btn" routerLink="/history">History of changes</a>
     <h2>Backup</h2>
     <div class="card"><span class="mu">The server keeps hourly and daily copies. Download one to keep on another device.</span>
       <button class="pri" (click)="backup()">Download backup</button>
