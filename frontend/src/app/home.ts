@@ -1,0 +1,65 @@
+import { Component, inject, signal } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
+import { Api, Staff, money } from './api';
+
+interface Summary {
+  present: number; absent: number; late: number; toPay: number; advances: number;
+  pending: { id: number; name: string; note: string }[]; staff: Staff[];
+}
+
+@Component({
+  imports: [FormsModule, RouterLink],
+  host: { '(window:focus)': 'load()' },
+  template: `
+    <header><h1>Home</h1><a class="btn small" routerLink="/settings">Settings</a></header>
+    @if (data(); as d) {
+      <div class="grid">
+        <div class="card"><b class="ok">{{ d.present }}</b><span class="mu">Present</span></div>
+        <div class="card"><b class="no">{{ d.absent }}</b><span class="mu">Absent</span></div>
+        <div class="card"><b class="wa">{{ d.late }}</b><span class="mu">Late</span></div>
+      </div>
+      <div class="card row"><span>Salary to pay this month</span><span>{{ money(d.toPay) }}</span></div>
+      <div class="card row"><span>Advances outstanding</span><span>{{ money(d.advances) }}</span></div>
+      @if (d.pending.length) {
+        <h2>Check-ins to approve</h2>
+        @for (p of d.pending; track p.id) {
+          <div class="card row"><span>{{ p.name }}<br><span class="mu">{{ p.note }}</span></span>
+            <span><button class="small" (click)="decide(p.id, 'approve')">Approve</button> <button class="small" (click)="decide(p.id, 'reject')">Reject</button></span></div>
+        }
+      }
+      <h2>Staff</h2>
+      @for (s of d.staff; track s.id) {
+        <div class="card row"><span>{{ s.name }}<br><span class="mu">{{ s.job }} · {{ money(s.rate) }} {{ s.type }}</span></span>
+          <a class="btn small" [routerLink]="['/staff', s.id]">Open</a></div>
+      }
+      <h2>Add staff</h2>
+      <form class="card" #f="ngForm" (ngSubmit)="add(f.value); f.resetForm({ type: 'monthly' })">
+        <label>Name</label><input name="name" ngModel required maxlength="40">
+        <label>Job</label><input name="job" ngModel required maxlength="30">
+        <label>Salary type</label><select name="type" ngModel="monthly"><option value="monthly">Monthly</option><option value="daily">Daily</option></select>
+        <label>Salary or daily wage (₹)</label><input name="rate" type="number" min="1" ngModel required>
+        <button class="pri" [disabled]="f.invalid">Add staff</button>
+      </form>
+    }`,
+})
+export class Home {
+  private api = inject(Api);
+  money = money;
+  data = signal<Summary | null>(null);
+
+  constructor() { this.load(); }
+
+  async load() { this.data.set(await this.api.call<Summary>('GET', '/api/home')); }
+
+  async add(value: object) {
+    await this.api.call('POST', '/api/staff', value);
+    await this.load();
+    this.api.toast('Staff added');
+  }
+
+  async decide(id: number, decision: string) {
+    await this.api.call('POST', `/api/checkins/${id}/${decision}`, {});
+    await this.load();
+  }
+}

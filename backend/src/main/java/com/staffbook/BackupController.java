@@ -1,0 +1,110 @@
+package com.staffbook;
+
+import static com.staffbook.AuthController.bad;
+
+import java.io.IOException;
+import java.net.URI;
+import java.nio.file.*;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.*;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataAccessException;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.*;
+
+/** Hourly and daily database dumps, plus download and restore of business data. Logins are not in the download. */
+@RestController
+@RequestMapping("/api")
+class BackupController {
+  // Parents before children, so inserts satisfy foreign keys.
+  private static final List<String> TABLES = List.of("staff", "attendance", "advances", "payslips", "settings");
+
+  private final Store store;
+  private final Path dir;
+  private final String mysqldump;
+  private final String url;
+  private final String password;
+
+  BackupController(Store store, @Value("${app.backup.dir}") Path dir, @Value("${app.backup.mysqldump}") String mysqldump,
+      @Value("${spring.datasource.url}") String url, @Value("${spring.datasource.password}") String password) {
+    this.store = store;
+    this.dir = dir;
+    this.mysqldump = mysqldump;
+    this.url = url;
+    this.password = password;
+  }
+
+  @Scheduled(initialDelayString = "PT10S", fixedDelayString = "PT1H")
+  void scheduled() throws Exception {
+    LocalDateTime now = LocalDateTime.now();
+    dump("hour-" + now.format(DateTimeFormatter.ofPattern("yyyy-MM-dd-HH")));
+    dump("day-" + now.toLocalDate());
+    prune("hour-", 48);
+    prune("day-", 30);
+  }
+
+  Path dump(String name) throws IOException, InterruptedException {
+    Files.createDirectories(dir, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+    URI db = URI.create(url.substring("jdbc:".length()));
+    Path target = dir.resolve(name + ".sql");
+    Path partial = dir.resolve(name + ".partial");
+    var process = new ProcessBuilder(mysqldump, "--host=" + db.getHost(), "--port=" + db.getPort(), "--protocol=TCP",
+        "--user=staffbook", "--single-transaction", "--no-tablespaces", "--result-file=" + partial, db.getPath().substring(1));
+    process.environment().put("MYSQL_PWD", password);
+    if (process.inheritIO().start().waitFor() != 0) throw new IOException("mysqldump failed");
+    return Files.move(partial, target, StandardCopyOption.REPLACE_EXISTING);
+  }
+
+  private void prune(String prefix, int keep) throws IOException {
+    try (var files = Files.list(dir)) {
+      var old = files.filter(f -> f.getFileName().toString().startsWith(prefix)).sorted().toList();
+      for (var f : old.subList(0, Math.max(0, old.size() - keep))) Files.delete(f);
+    }
+  }
+
+  @GetMapping("/backup")
+  Map<String, Object> download() {
+    var out = new LinkedHashMap<String, Object>();
+    for (String table : TABLES) out.put(table, store.db.sql("SELECT * FROM " + table).query().listOfRows().stream()
+        .map(row -> {
+          var copy = new LinkedHashMap<String, Object>(row);
+          copy.replaceAll((k, v) -> v instanceof java.sql.Date d ? d.toString() : v);
+          return copy;
+        }).toList());
+    return out;
+  }
+
+  @PostMapping("/restore")
+  @Transactional(rollbackFor = Exception.class)
+  void restore(@RequestBody Map<String, List<Map<String, Object>>> data) throws Exception {
+    if (!data.keySet().containsAll(TABLES)) throw bad("Not a StaffBook backup file");
+    dump("before-restore-" + System.currentTimeMillis());
+    // Staff logins are removed with their staff rows, so put back the ones whose staff are restored.
+    var logins = store.db.sql("SELECT username, password_hash, staff_id FROM users WHERE role = 'STAFF'").query().listOfRows();
+    for (String table : TABLES.reversed()) store.db.sql("DELETE FROM " + table).update();
+    try {
+      for (String table : TABLES) {
+        var columns = store.db.sql("SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ?")
+            .param(table).query(String.class).list();
+        for (var row : data.get(table)) {
+          // Column names come from the database, never from the uploaded file.
+          var use = columns.stream().filter(row::containsKey).toList();
+          store.db.sql("INSERT INTO " + table + " (" + String.join(",", use) + ") VALUES ("
+              + String.join(",", Collections.nCopies(use.size(), "?")) + ")").params(use.stream().map(row::get).toList()).update();
+        }
+      }
+    } catch (DataAccessException e) {
+      throw bad("Backup file has invalid data. Nothing was changed.");
+    }
+    if (store.db.sql("SELECT COUNT(*) FROM settings WHERE id = 1").query(Integer.class).single() != 1)
+      throw bad("Backup file has no settings. Nothing was changed.");
+    for (var login : logins) {
+      store.db.sql("INSERT INTO users (username, password_hash, role, staff_id) SELECT ?, ?, 'STAFF', id FROM staff WHERE id = ?")
+          .params(login.get("username"), login.get("password_hash"), login.get("staff_id")).update();
+    }
+    store.changed();
+  }
+}

@@ -1,0 +1,7 @@
+data/
+node_modules/
+backend/target/
+backend/src/main/resources/static/
+frontend/dist/
+frontend/.angular/
+.DS_Store
