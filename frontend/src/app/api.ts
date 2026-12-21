@@ -9,8 +9,9 @@ export interface Staff { id: number; name: string; job: string; type: 'monthly' 
   emergencyName: string; emergencyPhone: string; active: boolean; shiftId: number | null }
 export interface Shift { id: number; name: string; start: string; end: string; graceMinutes: number; weeklyOff: number | null }
 export interface Days { present: number; late: number; half: number; absent: number; leave: number; otHours: number }
-export interface Slip { base: number; overtime: number; fine: number; advance: number; net: number; days: Days }
-export interface PayRow { id: number; name: string; paid: boolean; active: boolean; advanceDue: number; slip: Slip }
+export interface Slip { base: number; overtime: number; bonus: number; fine: number; deduction: number; advance: number; net: number; days: Days }
+export interface Adjustment { id: number; kind: 'BONUS' | 'DEDUCTION'; amount: number; reason: string }
+export interface PayRow { id: number; name: string; paid: boolean; active: boolean; advanceDue: number; slip: Slip; adjustments: Adjustment[] }
 export interface Mark { status?: string; otHours?: number; checkIn?: string; checkOut?: string; workedMinutes?: number; requestedAt?: string; pending?: string; note?: string }
 export const hours = (m: number) => `${Math.floor(m / 60)}h ${m % 60}m`;
 

@@ -3,7 +3,7 @@ import { Api, Mark, NAMES, hours, locate, money } from './api';
 
 interface Me {
   name: string; shift: string | null; off: string | null; today: Mark; canCheckOut: boolean;
-  slips: { month: string; net: number }[];
+  slips: { month: string; base: number; overtime: number; bonus: number; fine: number; deduction: number; advance: number; net: number }[];
 }
 
 @Component({
@@ -25,7 +25,10 @@ interface Me {
       }
       @if (m.canCheckOut) { <button class="pri" (click)="checkOut()">Check out</button> }
       <h2>My payslips</h2>
-      @for (p of m.slips; track p.month) { <div class="card row"><span>{{ p.month }}</span><span>{{ money(p.net) }}</span></div> }
+      @for (p of m.slips; track p.month) {
+        <div class="card"><div class="row"><span>{{ p.month }}</span><b>{{ money(p.net) }}</b></div>
+          <div class="mu">Base {{ money(p.base) }} · OT {{ money(p.overtime) }} · Bonus {{ money(p.bonus) }} · Fine −{{ money(p.fine) }} · Deduction −{{ money(p.deduction) }} · Advance −{{ money(p.advance) }}</div></div>
+      }
       @empty { <div class="card mu">No payslips yet.</div> }
     }`,
 })

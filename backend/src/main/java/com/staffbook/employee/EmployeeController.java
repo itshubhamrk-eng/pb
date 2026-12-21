@@ -1,6 +1,7 @@
 package com.staffbook.employee;
 
 import static com.staffbook.common.Errors.bad;
+import static com.staffbook.common.Errors.conflict;
 
 import com.staffbook.common.Audit;
 import com.staffbook.common.Store;
@@ -34,6 +35,9 @@ class EmployeeController {
   record Advance(@Min(1) @Max(10_000_000) int amount, @Min(1) @Max(10_000_000) int installment) {}
 
   record Exit(LocalDate exitDate) {}
+
+  record Revision(@NotNull YearMonth month, @Pattern(regexp = "monthly|daily") @NotNull String type,
+      @Min(1) @Max(10_000_000) int rate, @NotBlank @Size(max = 200) String reason) {}
 
   private final Store store;
   private final PayrollService payroll;
@@ -90,10 +94,49 @@ class EmployeeController {
     var staff = store.staff(id);
     var out = new LinkedHashMap<String, Object>();
     out.put("staff", staff);
-    out.put("net", payroll.row(staff, YearMonth.now(clock)).slip());
+    out.put("net", payroll.forStaff(id, YearMonth.now(clock)).slip());
+    out.put("starting", store.db.sql("SELECT pay_type AS type, rate FROM staff WHERE id = ?").param(id).query().singleRow());
+    out.put("revisions", store.db.sql("""
+        SELECT id, effective_month AS month, pay_type AS type, rate, reason FROM salary_revision
+        WHERE staff_id = ? ORDER BY effective_month DESC""").param(id).query().listOfRows());
     out.put("username", store.db.sql("SELECT username FROM users WHERE staff_id = ?").param(id)
         .query(String.class).optional().orElse(null));
     return out;
+  }
+
+  /** A paid month is never re-priced, so a change must start after the last one. */
+  private void notPaidFrom(long id, String month) {
+    store.lock(id);
+    var last = store.db.sql("SELECT MAX(pay_month) FROM payslips WHERE staff_id = ?").param(id).query(String.class).optional();
+    if (last.isPresent() && month.compareTo(last.get()) <= 0)
+      throw conflict("Salary is already paid up to " + last.get() + ". Start the change after that month.");
+  }
+
+  /** The new salary applies from the 1st of the chosen month. Saving the same month again replaces it. */
+  @PostMapping("/{id}/salary")
+  @Transactional
+  void revise(@PathVariable long id, @Valid @RequestBody Revision r) {
+    var staff = store.staff(id);
+    String month = r.month().toString();
+    notPaidFrom(id, month);
+    String reason = r.reason().trim();
+    store.db.sql("""
+        INSERT INTO salary_revision (staff_id, effective_month, pay_type, rate, reason) VALUES (?, ?, ?, ?, ?)
+        ON DUPLICATE KEY UPDATE pay_type = ?, rate = ?, reason = ?""")
+        .params(id, month, r.type(), r.rate(), reason, r.type(), r.rate(), reason).update();
+    store.changed();
+    audit.log("salary.changed", staff.name(), "from " + month + ": " + r.type() + " " + r.rate() + ", " + reason);
+  }
+
+  @DeleteMapping("/{id}/salary/{revision}")
+  @Transactional
+  void removeRevision(@PathVariable long id, @PathVariable long revision) {
+    var row = store.db.sql("SELECT effective_month, pay_type, rate FROM salary_revision WHERE id = ? AND staff_id = ?")
+        .params(revision, id).query().listOfRows().stream().findFirst().orElseThrow(() -> bad("That change no longer exists"));
+    notPaidFrom(id, (String) row.get("effective_month"));
+    store.db.sql("DELETE FROM salary_revision WHERE id = ?").param(revision).update();
+    store.changed();
+    audit.log("salary.change-removed", store.staff(id).name(), row);
   }
 
   /** People who leave are kept, with their history. Their login is removed. */

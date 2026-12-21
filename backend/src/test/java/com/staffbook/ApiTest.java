@@ -137,14 +137,31 @@ class ApiTest {
     assertEquals(200, owner.status("PUT", "/api/staff/" + id, "{\"name\":\"Amit K\",\"job\":\"Cashier\",\"shiftId\":" + shift + "}"));
 
     String month = YearMonth.from(TODAY).toString();
+    String payUrl = "/api/staff/" + id + "/salary";
+    assertEquals(200, owner.status("POST", payUrl, "{\"month\":\"2027-01\",\"type\":\"daily\",\"rate\":900,\"reason\":\"raise\"}"));
+    assertTrue(owner.send("GET", "/api/staff/" + id, null).body().contains("\"rate\":500"), "a future raise does not apply yet");
+    assertTrue(owner.send("GET", "/api/payroll/2027-01", null).body().contains("Amit K"));
+    assertEquals(200, owner.status("POST", payUrl, "{\"month\":\"" + month + "\",\"type\":\"daily\",\"rate\":600,\"reason\":\"raise\"}"));
+    assertTrue(owner.send("GET", "/api/payroll/" + month, null).body().contains("\"base\":600"));
+    String adjust = "/api/payroll/" + month + "/adjustments";
+    assertEquals(400, owner.status("POST", adjust, "{\"staffId\":" + id + ",\"kind\":\"BONUS\",\"amount\":50,\"reason\":\" \"}"));
+    assertEquals(200, owner.status("POST", adjust, "{\"staffId\":" + id + ",\"kind\":\"BONUS\",\"amount\":50,\"reason\":\"festival\"}"));
+    assertEquals(200, owner.status("POST", adjust, "{\"staffId\":" + id + ",\"kind\":\"DEDUCTION\",\"amount\":20,\"reason\":\"uniform\"}"));
+    assertEquals(403, staff.status("POST", adjust, "{}"));
+    // 600 + 50 bonus - 20 deduction - 100 advance
+    assertTrue(owner.send("GET", "/api/payroll/" + month, null).body().contains("\"net\":530"));
     assertEquals(200, owner.status("POST", "/api/payroll/" + month + "/pay", null));
     assertEquals(200, owner.status("POST", "/api/payroll/" + month + "/pay", null));
     assertTrue(owner.send("GET", "/api/staff/" + id, null).body().contains("\"advance\":100"), "recovered once only");
+    assertEquals(409, owner.status("POST", adjust, "{\"staffId\":" + id + ",\"kind\":\"BONUS\",\"amount\":50,\"reason\":\"late\"}"));
+    assertEquals(409, owner.status("POST", payUrl, "{\"month\":\"" + month + "\",\"type\":\"daily\",\"rate\":700,\"reason\":\"x\"}"));
+    assertTrue(staff.send("GET", "/api/me", null).body().contains("\"bonus\":50"));
     assertEquals(409, owner.status("PUT", "/api/attendance/" + TODAY + "/" + id, "{\"status\":\"A\",\"otHours\":0}"));
 
     var backup = owner.send("GET", "/api/backup", null);
     assertEquals(200, backup.statusCode());
     assertFalse(backup.body().contains("password"));
+    assertTrue(backup.body().contains("festival") && backup.body().contains("2027-01"), "new tables are backed up");
     assertEquals(200, owner.status("POST", "/api/staff/" + id + "/deactivate", "{}"));
     assertEquals(401, staff.status("GET", "/api/me", null), "leaving removes the login");
     assertTrue(owner.send("GET", "/api/payroll/" + month, null).body().contains("Amit K"), "history stays");

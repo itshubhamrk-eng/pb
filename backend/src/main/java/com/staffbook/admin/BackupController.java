@@ -23,9 +23,10 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api")
 class BackupController {
   // Parents before children, so inserts satisfy foreign keys.
-  private static final List<String> TABLES = List.of("shift", "staff", "attendance", "advances", "payslips", "settings", "holiday", "punch");
+  private static final List<String> TABLES = List.of("shift", "staff", "attendance", "advances", "payslips", "settings", "holiday", "punch",
+      "salary_revision", "adjustment");
   // Added later, so older backup files do not have them.
-  private static final List<String> OPTIONAL = List.of("shift", "holiday", "punch");
+  private static final List<String> OPTIONAL = List.of("shift", "holiday", "punch", "salary_revision", "adjustment");
 
   private final Store store;
   private final Audit audit;

@@ -4,7 +4,7 @@ package com.staffbook.payroll;
 public final class Payroll {
   public record Days(int present, int late, int half, int absent, int leave, double otHours) {}
 
-  public record Slip(int base, int overtime, int fine, int advance, int net, Days days) {}
+  public record Slip(int base, int overtime, int bonus, int fine, int deduction, int advance, int net, Days days) {}
 
   /** Monthly staff lose pay for absent and half days. Daily staff earn only for days worked. */
   static Slip slip(boolean monthly, int rate, int balance, int installment, int lateFine, Days d) {
@@ -13,15 +13,22 @@ public final class Payroll {
 
   /** employedDays caps a monthly salary for someone who joined or left during the month. */
   static Slip slip(boolean monthly, int rate, int balance, int installment, int lateFine, Days d, int employedDays) {
+    return slip(monthly, rate, balance, installment, lateFine, d, employedDays, 0, 0);
+  }
+
+  /** Taken in this order, and never below zero: late fine, other deductions, advance recovery. */
+  static Slip slip(boolean monthly, int rate, int balance, int installment, int lateFine, Days d, int employedDays,
+      int bonus, int deductions) {
     double dayRate = monthly ? rate / 30.0 : rate;
     double base = monthly
         ? Math.max(0, dayRate * employedDays - dayRate * (d.absent() + d.half() * 0.5))
         : dayRate * (d.present() + d.late() + d.half() * 0.5);
     int overtime = (int) Math.round(dayRate / 8 * d.otHours());
-    int gross = (int) Math.round(base) + overtime;
+    int gross = (int) Math.round(base) + overtime + bonus;
     int fine = Math.min(gross, d.late() * lateFine);
-    int advance = Math.min(gross - fine, Math.min(installment, balance));
-    return new Slip((int) Math.round(base), overtime, fine, advance, gross - fine - advance, d);
+    int deduction = Math.min(gross - fine, deductions);
+    int advance = Math.min(gross - fine - deduction, Math.min(installment, balance));
+    return new Slip((int) Math.round(base), overtime, bonus, fine, deduction, advance, gross - fine - deduction - advance, d);
   }
 
   /** Metres between two points. */

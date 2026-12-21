@@ -1,10 +1,12 @@
 import { Component, inject, signal } from '@angular/core';
-import { FormsModule } from '@angular/forms';
+import { FormsModule, NgForm } from '@angular/forms';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { Api, Slip, Staff, money, today } from './api';
 import { EmployeeFields, details } from './details';
 
-interface Profile { staff: Staff; net: Slip; username: string | null }
+interface Pay { type: 'monthly' | 'daily'; rate: number }
+interface Revision extends Pay { id: number; month: string; reason: string }
+interface Profile { staff: Staff; net: Slip; username: string | null; starting: Pay; revisions: Revision[] }
 
 @Component({
   imports: [FormsModule, RouterLink, EmployeeFields],
@@ -23,7 +25,20 @@ interface Profile { staff: Staff; net: Slip; username: string | null }
         <div class="row"><span>Advance balance</span><span>{{ money(p.staff.advance) }}</span></div>
         <div class="row"><span>Recovery per month</span><span>{{ money(p.staff.installment) }}</span></div>
       </div>
+      <h2>Salary changes</h2>
+      @for (r of p.revisions; track r.id) {
+        <div class="card row"><span>From {{ r.month }}: {{ money(r.rate) }} {{ r.type }}<br><span class="mu">{{ r.reason }}</span></span>
+          <button class="small" (click)="removeRevision(r)">Remove</button></div>
+      }
+      <div class="card mu">Starting salary: {{ money(p.starting.rate) }} {{ p.starting.type }}</div>
       @if (p.staff.active) {
+      <form class="card" #c="ngForm" (ngSubmit)="revise(c)">
+        <label>From month</label><input name="month" type="month" [ngModel]="thisMonth" required>
+        <label>Salary type</label><select name="type" [ngModel]="p.staff.type"><option value="monthly">Monthly</option><option value="daily">Daily</option></select>
+        <label>New salary or daily wage (₹)</label><input name="rate" type="number" min="1" ngModel required>
+        <label>Reason</label><input name="reason" ngModel required maxlength="200">
+        <button class="pri" [disabled]="c.invalid">Change salary</button>
+      </form>
       <h2>Give advance</h2>
       <form class="card" #a="ngForm" (ngSubmit)="advance(a.value); a.resetForm()">
         <label>Amount</label><input name="amount" type="number" min="1" ngModel required>
@@ -50,6 +65,7 @@ export class StaffProfile {
   private id = inject(ActivatedRoute).snapshot.paramMap.get('id');
   money = money;
   max = today();
+  thisMonth = today().slice(0, 7);
   exitDate = today();
   profile = signal<Profile | null>(null);
   username = '';
@@ -58,6 +74,20 @@ export class StaffProfile {
   constructor() { this.load(); }
 
   async load() { this.profile.set(await this.api.call<Profile>('GET', `/api/staff/${this.id}`)); }
+
+  async revise(form: NgForm) {
+    await this.api.call('POST', `/api/staff/${this.id}/salary`, form.value);
+    form.controls['reason'].reset();
+    form.controls['rate'].reset();
+    await this.load();
+    this.api.toast('Salary change saved');
+  }
+
+  async removeRevision(r: Revision) {
+    if (!confirm(`Remove the salary change from ${r.month}?`)) return;
+    await this.api.call('DELETE', `/api/staff/${this.id}/salary/${r.id}`);
+    await this.load();
+  }
 
   async advance(value: object) {
     await this.api.call('POST', `/api/staff/${this.id}/advances`, value);

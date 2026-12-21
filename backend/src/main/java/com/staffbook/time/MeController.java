@@ -75,7 +75,7 @@ class MeController {
     out.put("off", store.dayOff(staff, date));
     out.put("today", store.mark(staff.id(), date));
     out.put("canCheckOut", open != null);
-    out.put("slips", store.db.sql("SELECT pay_month AS month, net FROM payslips WHERE staff_id = ? ORDER BY pay_month DESC")
+    out.put("slips", store.db.sql("SELECT pay_month AS month, base, overtime, bonus, fine, deduction, advance, net FROM payslips WHERE staff_id = ? ORDER BY pay_month DESC")
         .param(staff.id()).query().listOfRows());
     return out;
   }

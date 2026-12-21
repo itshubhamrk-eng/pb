@@ -1,5 +1,6 @@
 package com.staffbook.common;
 
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.List;
@@ -23,16 +24,23 @@ public class Store {
 
   public record Settings(int lateFine, int radius, Double shopLat, Double shopLng) {}
 
+  private final Clock clock;
   public final JdbcClient db;
   public final StringRedisTemplate redis;
 
-  Store(JdbcClient db, StringRedisTemplate redis) {
+  Store(JdbcClient db, StringRedisTemplate redis, Clock clock) {
+    this.clock = clock;
     this.db = db;
     this.redis = redis;
   }
 
   private static final String STAFF = """
-      SELECT id, name, job, pay_type AS type, rate, advance_balance AS advance, installment, phone, address,
+      SELECT id, name, job,
+        COALESCE((SELECT r.pay_type FROM salary_revision r WHERE r.staff_id = staff.id AND r.effective_month <= :month
+          ORDER BY r.effective_month DESC LIMIT 1), pay_type) AS type,
+        COALESCE((SELECT r.rate FROM salary_revision r WHERE r.staff_id = staff.id AND r.effective_month <= :month
+          ORDER BY r.effective_month DESC LIMIT 1), rate) AS rate,
+        advance_balance AS advance, installment, phone, address,
         joining_date AS joiningDate, exit_date AS exitDate, emergency_name AS emergencyName,
         emergency_phone AS emergencyPhone, active, shift_id AS shiftId FROM staff""";
 
@@ -41,7 +49,12 @@ public class Store {
 
   /** Everyone, including people who have left. */
   public List<Staff> everyone() {
-    return db.sql(STAFF + " ORDER BY id").query(Staff.class).list();
+    return everyone(YearMonth.now(clock));
+  }
+
+  /** With type and rate as they apply in that month. */
+  public List<Staff> everyone(YearMonth month) {
+    return db.sql(STAFF + " ORDER BY id").param("month", month.toString()).query(Staff.class).list();
   }
 
   public List<Staff> activeStaff() {
@@ -49,7 +62,8 @@ public class Store {
   }
 
   public Staff staff(long id) {
-    return db.sql(STAFF + " WHERE id = ?").param(id).query(Staff.class).optional()
+    return db.sql(STAFF + " WHERE id = :id").param("month", YearMonth.now(clock).toString()).param("id", id)
+        .query(Staff.class).optional()
         .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Unknown staff member"));
   }
 
@@ -85,6 +99,11 @@ public class Store {
           requested_at AS requestedAt, pending_note AS pending, note
         FROM attendance WHERE staff_id = ? AND work_date = ?""")
         .params(staffId, date).query().listOfRows().stream().findFirst().orElse(Map.of());
+  }
+
+  /** Holds this person's row until the transaction ends, so a pay run cannot slip in between check and write. */
+  public void lock(long staffId) {
+    db.sql("SELECT id FROM staff WHERE id = ? FOR UPDATE").param(staffId).query(Long.class).optional();
   }
 
   public void changed() {

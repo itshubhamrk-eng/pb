@@ -42,4 +42,16 @@ class PayrollTest {
     var none = new Payroll.Days(0, 0, 0, 0, 0, 0);
     assertEquals(6000, Payroll.slip(true, 18000, 0, 0, 50, none, 10).net());
   }
+
+  @Test
+  void bonusAddsAndDeductionsNeverGoBelowZero() {
+    var one = new Payroll.Days(1, 0, 0, 0, 0, 0);
+    var s = Payroll.slip(false, 500, 1000, 100, 0, one, 30, 300, 200);
+    assertEquals(500, s.net());
+    assertEquals(100, s.advance());
+    var capped = Payroll.slip(false, 500, 1000, 100, 0, one, 30, 0, 900);
+    assertEquals(500, capped.deduction());
+    assertEquals(0, capped.advance());
+    assertEquals(0, capped.net());
+  }
 }
