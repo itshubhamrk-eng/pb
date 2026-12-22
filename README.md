@@ -24,6 +24,9 @@ Needs Java 21, Maven, Node, MySQL 8.4 and Redis (`MYSQL_HOME` if MySQL is not th
   and edits attendance for the others in the same branch, and cannot open salaries, staff records or settings.
 - Leave: staff ask, the owner or their manager decides, approved working days become paid leave. Alerts in the app
   tell staff about decisions and paid salaries. There is no SMS, WhatsApp or push message.
+- PF, ESI and professional tax: rates and limits in Settings, switched on per person. Payslips show them, and
+  Reports has a PF, ESI and tax CSV and a bank payout CSV. The app sends no money and files nothing with the
+  government. Income tax (TDS) is not calculated.
 - History of changes, under Settings.
 - Times follow `APP_ZONE` (default `Asia/Kolkata`).
 

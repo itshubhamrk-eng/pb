@@ -135,6 +135,10 @@ Each phase ends with something usable.
 
 Run phase 2 next to your current method for one month before trusting it.
 
+Status: phases 0 to 5 are built and run on this computer. Still open, because each needs an outside account or a
+decision: hosting with HTTPS, SMS or WhatsApp messages, phone OTP login, sending money through a payment provider,
+government filing formats, income tax (TDS).
+
 ## 12. Risks
 
 | Risk | Response |

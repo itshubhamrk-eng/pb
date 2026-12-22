@@ -31,6 +31,11 @@ class EmployeeController {
 
   record Manager(boolean manager) {}
 
+  record PayrollDetails(boolean pf, boolean esi, @Pattern(regexp = "\\d{0,12}") String uan,
+      @Pattern(regexp = "\\d{0,17}") String esiNumber, @Pattern(regexp = "\\d{0,18}") String bankAccount,
+      @Pattern(regexp = "([A-Z]{4}0[A-Z0-9]{6})?") String ifsc,
+      @Pattern(regexp = "([\\w.-]{2,}@[\\w.-]{2,})?") @Size(max = 60) String upi) {}
+
   record Pay(@Pattern(regexp = "monthly|daily|hourly") @NotNull String type, @Min(1) @Max(10_000_000) int rate) {}
 
   record NewStaff(@Valid @NotNull Details details, @Valid @NotNull Pay pay) {}
@@ -180,6 +185,17 @@ class EmployeeController {
         .params(a.amount(), a.installment(), id).update();
     store.changed();
     audit.log("advance.given", staff.name(), a.amount() + ", recover " + a.installment() + " a month");
+  }
+
+  /** PF and ESI switches apply to months that are still draft. The history records that details changed, not the numbers. */
+  @PutMapping("/{id}/payroll-details")
+  void payrollDetails(@PathVariable long id, @Valid @RequestBody PayrollDetails d) {
+    var staff = store.staff(id);
+    store.db.sql("UPDATE staff SET pf = ?, esi = ?, uan = ?, esi_number = ?, bank_account = ?, ifsc = ?, upi = ? WHERE id = ?")
+        .params(d.pf(), d.esi(), text(d.uan()), text(d.esiNumber()), text(d.bankAccount()), text(d.ifsc()), text(d.upi()), id)
+        .update();
+    store.changed();
+    audit.log("payroll-details.changed", staff.name(), "PF " + (d.pf() ? "on" : "off") + ", ESI " + (d.esi() ? "on" : "off"));
   }
 
   private boolean manager(long id) {

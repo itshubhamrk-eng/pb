@@ -8,12 +8,15 @@ export interface Branch { id: number; name: string; lat: number | null }
 export type PayType = 'monthly' | 'daily' | 'hourly';
 export interface Staff { id: number; name: string; job: string; type: PayType; rate: number; advance: number; installment: number;
   phone: string; address: string; joiningDate: string | null; exitDate: string | null;
-  emergencyName: string; emergencyPhone: string; active: boolean; shiftId: number | null; branchId: number | null }
+  emergencyName: string; emergencyPhone: string; active: boolean; shiftId: number | null; branchId: number | null;
+  pf: boolean; esi: boolean; uan: string; esiNumber: string; bankAccount: string; ifsc: string; upi: string }
 export interface Shift { id: number; name: string; start: string; end: string; graceMinutes: number; weeklyOff: number | null }
 export interface Days { present: number; late: number; half: number; absent: number; leave: number; otHours: number }
-export interface Slip { base: number; overtime: number; bonus: number; fine: number; deduction: number; advance: number; net: number; days: Days; workedMinutes: number }
+export interface Slip { base: number; overtime: number; bonus: number; fine: number; deduction: number; advance: number; net: number; days: Days; workedMinutes: number;
+  pf: number; esi: number; pt: number; employerPf: number; employerEsi: number }
 export interface Adjustment { id: number; kind: 'BONUS' | 'DEDUCTION'; amount: number; reason: string }
-export interface PayRow { id: number; name: string; type: PayType; rate: number; status: 'DRAFT' | 'FINALISED' | 'PAID'; paidOn: string | null; active: boolean; advanceDue: number; slip: Slip; adjustments: Adjustment[] }
+export interface PayRow { id: number; name: string; type: PayType; rate: number; status: 'DRAFT' | 'FINALISED' | 'PAID'; paidOn: string | null; active: boolean; advanceDue: number; slip: Slip; adjustments: Adjustment[];
+  ids: { uan: string; esiNumber: string; bankAccount: string; ifsc: string; upi: string } }
 export interface Mark { status?: string; otHours?: number; checkIn?: string; checkOut?: string; workedMinutes?: number; requestedAt?: string; pending?: string; note?: string }
 
 /** Shrinks a photo to at most 640px and returns it as base64 JPEG. Rejects when the file is not an image. */

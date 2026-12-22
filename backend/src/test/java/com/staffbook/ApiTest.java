@@ -62,7 +62,7 @@ class ApiTest {
   void clean() {
     time(9, 30);
     for (String t : new String[] {"users", "staff", "branch", "shift", "holiday", "audit_log"}) db.sql("DELETE FROM " + t).update();
-    db.sql("UPDATE settings SET late_fine = 50, radius = 100, shop_lat = NULL, shop_lng = NULL").update();
+    db.sql("UPDATE settings SET late_fine = 50, radius = 100, shop_lat = NULL, shop_lng = NULL, pt_amount = 0").update();
     redis.getConnectionFactory().getConnection().serverCommands().flushDb();
   }
 
@@ -110,6 +110,31 @@ class ApiTest {
     assertEquals(200, owner.status("PUT", "/api/staff/" + id + "/login",
         "{\"username\":\"" + name.toLowerCase() + "\",\"password\":\"" + PASSWORD + "\"}"));
     return id;
+  }
+
+  @Test
+  void statutoryDeductions() throws Exception {
+    var owner = new Client().open();
+    assertEquals(200, owner.login("/api/setup", "owner", PASSWORD));
+    String rules = "{\"pfRate\":12,\"pfCeiling\":15000,\"esiRate\":0.75,\"esiEmployerRate\":3.25,\"esiCeiling\":21000,\"ptAmount\":200,\"ptAbove\":10000}";
+    assertEquals(200, owner.status("PUT", "/api/settings/statutory", rules));
+    String id = hire(owner, "Kiran", "null");
+    String run = "/api/payroll/2026-12";
+    assertTrue(owner.send("GET", run, null).body().contains("\"net\":14800"), "only professional tax until PF and ESI are switched on");
+    String details = "{\"pf\":true,\"esi\":true,\"uan\":\"100200300400\",\"bankAccount\":\"1234567890\",\"ifsc\":\"TEST0123456\",\"upi\":\"\"}";
+    assertEquals(400, owner.status("PUT", "/api/staff/" + id + "/payroll-details", details.replace("TEST0123456", "bad")));
+    assertEquals(200, owner.status("PUT", "/api/staff/" + id + "/payroll-details", details));
+    String draft = owner.send("GET", run, null).body();
+    assertTrue(draft.contains("\"pf\":1800") && draft.contains("\"esi\":113") && draft.contains("\"pt\":200") && draft.contains("\"net\":12887"), draft);
+    assertTrue(draft.contains("\"employerPf\":1800") && draft.contains("\"employerEsi\":488") && draft.contains("\"ifsc\":\"TEST0123456\""), draft);
+    assertEquals(200, owner.status("POST", run + "/finalise", null));
+    assertEquals(200, owner.status("PUT", "/api/settings/statutory", rules.replace("\"pfRate\":12", "\"pfRate\":10")));
+    assertTrue(owner.send("GET", run, null).body().contains("\"pf\":1800"), "finalised figures stay");
+    assertTrue(owner.send("GET", run + "/payslips/" + id, null).body().contains("Provident fund"));
+    assertFalse(owner.send("GET", "/api/audit", null).body().contains("1234567890"), "account numbers stay out of the history");
+    var staff = new Client().open();
+    assertEquals(200, staff.login("/api/login", "kiran", PASSWORD));
+    assertEquals(403, staff.status("GET", "/api/staff/" + id, null));
   }
 
   @Test

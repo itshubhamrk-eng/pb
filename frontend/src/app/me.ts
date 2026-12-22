@@ -8,7 +8,7 @@ interface Me {
   name: string; shift: string | null; off: string | null; today: Mark; canCheckOut: boolean; consent: boolean; selfieDays: number;
   leave: { allowance: number; used: number; requests: { id: number; fromDate: string; toDate: string; reason: string; status: string }[] };
   notices: { id: number; day: string; kind: string; detail: string; seen: boolean }[];
-  slips: { month: string; base: number; overtime: number; bonus: number; fine: number; deduction: number; advance: number; net: number }[];
+  slips: { month: string; base: number; overtime: number; bonus: number; fine: number; pf: number; esi: number; pt: number; deduction: number; advance: number; net: number }[];
 }
 
 const KINDS: Record<string, string> = {
@@ -71,7 +71,7 @@ const LABELS: Record<string, string> = { PENDING: 'Waiting', APPROVED: 'Approved
       @for (p of m.slips; track p.month) {
         <div class="card"><div class="row"><span>{{ p.month }}</span><b>{{ money(p.net) }}</b></div>
           <button class="small" (click)="api.file('/api/me/payslips/' + p.month, 'payslip-' + p.month + '.pdf')">{{ 'Download PDF' | t }}</button>
-          <div class="mu">{{ 'Base' | t }} {{ money(p.base) }} · {{ 'OT' | t }} {{ money(p.overtime) }} · {{ 'Bonus' | t }} {{ money(p.bonus) }} · {{ 'Fine' | t }} −{{ money(p.fine) }} · {{ 'Deduction' | t }} −{{ money(p.deduction) }} · {{ 'Advance' | t }} −{{ money(p.advance) }}</div></div>
+          <div class="mu">{{ 'Base' | t }} {{ money(p.base) }} · {{ 'OT' | t }} {{ money(p.overtime) }} · {{ 'Bonus' | t }} {{ money(p.bonus) }} · {{ 'Fine' | t }} −{{ money(p.fine) }} · @if (p.pf + p.esi + p.pt) { {{ 'PF' | t }} −{{ money(p.pf) }} · {{ 'ESI' | t }} −{{ money(p.esi) }} · {{ 'Tax' | t }} −{{ money(p.pt) }} · } {{ 'Deduction' | t }} −{{ money(p.deduction) }} · {{ 'Advance' | t }} −{{ money(p.advance) }}</div></div>
       }
       @empty { <div class="card mu">{{ 'No payslips yet.' | t }}</div> }
       <h2>{{ 'Change password' | t }}</h2>

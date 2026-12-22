@@ -21,8 +21,11 @@ public class PayrollService {
   public record Adjustment(long id, String kind, int amount, String reason) {}
 
   /** status is DRAFT until the month is finalised, then FINALISED, then PAID. */
+  /** Numbers the reports and the payout file need. */
+  public record Ids(String uan, String esiNumber, String bankAccount, String ifsc, String upi) {}
+
   public record Row(long id, String name, String type, int rate, String status, LocalDate paidOn, boolean active,
-      int advanceDue, Payroll.Slip slip, List<Adjustment> adjustments) {}
+      int advanceDue, Payroll.Slip slip, List<Adjustment> adjustments, Ids ids) {}
 
   private record Saved(String status, LocalDate paidOn, Payroll.Slip slip) {}
 
@@ -42,8 +45,14 @@ public class PayrollService {
         .params(s.id(), month.atDay(1), month.atEndOfMonth())
         .query((r, i) -> Payroll.slip(s.type(), s.rate(), s.advance(), s.installment(), store.settings().lateFine(),
             new Payroll.Days(r.getInt(1), r.getInt(2), r.getInt(3), r.getInt(4), r.getInt(5), r.getDouble(6)),
-            employedDays(s.joiningDate(), s.exitDate(), month), total(list, "BONUS"), total(list, "DEDUCTION"), r.getInt(7)))
+            employedDays(s.joiningDate(), s.exitDate(), month), total(list, "BONUS"), total(list, "DEDUCTION"), r.getInt(7), statutory(s)))
         .single();
+  }
+
+  private Payroll.Statutory statutory(Store.Staff s) {
+    var rules = store.settings();
+    return new Payroll.Statutory(s.pf() ? rules.pfRate() : 0, rules.pfCeiling(), s.esi() ? rules.esiRate() : 0,
+        rules.esiEmployerRate(), rules.esiCeiling(), rules.ptAmount(), rules.ptAbove());
   }
 
   /** Days of the month the person was employed, counted as 30 for a whole month. */
@@ -72,10 +81,11 @@ public class PayrollService {
                 r.getInt("deduction"), r.getInt("advance"), r.getInt("net"),
                 new Payroll.Days(r.getInt("present"), r.getInt("late"), r.getInt("half"), r.getInt("absent"),
                     r.getInt("leave_days"), r.getDouble("ot_hours")),
-                r.getInt("worked_minutes"))))
+                r.getInt("worked_minutes"), r.getInt("pf"), r.getInt("esi"), r.getInt("pt"), r.getInt("employer_pf"),
+                r.getInt("employer_esi"))))
         .optional().orElseGet(() -> new Saved("DRAFT", null, draft(s, month, list)));
     return new Row(s.id(), s.name(), s.type(), s.rate(), saved.status(), saved.paidOn(), s.active(), s.advance(),
-        saved.slip(), list);
+        saved.slip(), list, new Ids(s.uan(), s.esiNumber(), s.bankAccount(), s.ifsc(), s.upi()));
   }
 
   public Row forStaff(long staffId, YearMonth month) {
@@ -124,6 +134,9 @@ public class PayrollService {
     lines.add(line("Bonus", p.bonus()));
     for (var a : r.adjustments()) if (a.kind().equals("BONUS")) lines.add("    " + a.reason() + ": " + rupees(a.amount()));
     lines.add(line("Late fine", -p.fine()));
+    if (p.pf() > 0) lines.add(line("Provident fund", -p.pf()));
+    if (p.esi() > 0) lines.add(line("ESI", -p.esi()));
+    if (p.pt() > 0) lines.add(line("Professional tax", -p.pt()));
     lines.add(line("Deductions", -p.deduction()));
     for (var a : r.adjustments()) if (a.kind().equals("DEDUCTION")) lines.add("    " + a.reason() + ": " + rupees(a.amount()));
     lines.add(line("Advance recovery", -p.advance()));

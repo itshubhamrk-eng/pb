@@ -93,7 +93,7 @@ class MeController {
     out.put("selfieDays", store.settings().selfieDays());
     out.put("leave", leave.summary(staff.id()));
     out.put("notices", notices.latest(staff.id()));
-    out.put("slips", store.db.sql("SELECT pay_month AS month, base, overtime, bonus, fine, deduction, advance, net FROM payslips WHERE staff_id = ? AND status = 'PAID' ORDER BY pay_month DESC")
+    out.put("slips", store.db.sql("SELECT pay_month AS month, base, overtime, bonus, fine, pf, esi, pt, deduction, advance, net FROM payslips WHERE staff_id = ? AND status = 'PAID' ORDER BY pay_month DESC")
         .param(staff.id()).query().listOfRows());
     return out;
   }

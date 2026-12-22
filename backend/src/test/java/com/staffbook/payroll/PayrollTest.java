@@ -62,4 +62,24 @@ class PayrollTest {
     assertEquals(0, s.overtime());
     assertEquals(700, s.net());
   }
+
+  @Test
+  void pfEsiAndProfessionalTax() {
+    var rules = new Payroll.Statutory(12, 15000, 0.75, 3.25, 21000, 200, 10000);
+    var s = Payroll.slip("monthly", 15000, 0, 0, 50, new Payroll.Days(26, 0, 0, 0, 0, 0), 30, 0, 0, 0, rules);
+    assertEquals(1800, s.pf());
+    assertEquals(113, s.esi(), "112.50 is rounded up");
+    assertEquals(200, s.pt());
+    assertEquals(12887, s.net());
+    assertEquals(1800, s.employerPf());
+    assertEquals(488, s.employerEsi());
+
+    var high = Payroll.slip("monthly", 25000, 0, 0, 50, new Payroll.Days(26, 0, 0, 0, 0, 0), 30, 0, 0, 0, rules);
+    assertEquals(1800, high.pf(), "PF stops at the ceiling");
+    assertEquals(0, high.esi(), "no ESI above the ceiling");
+    assertEquals(0, high.employerEsi());
+
+    var exact = Payroll.slip("monthly", 20000, 0, 0, 50, new Payroll.Days(26, 0, 0, 0, 0, 0), 30, 0, 0, 0, rules);
+    assertEquals(150, exact.esi());
+  }
 }

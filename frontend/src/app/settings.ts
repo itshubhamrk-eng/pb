@@ -6,7 +6,8 @@ import { ChangePassword } from './password';
 import { BranchSettings } from './branches';
 import { ScheduleSettings } from './schedule';
 
-interface Values { lateFine: number; radius: number; selfieDays: number; leaveDays: number; shopLat: number | null }
+interface Values { lateFine: number; radius: number; selfieDays: number; leaveDays: number;
+  pfRate: number; pfCeiling: number; esiRate: number; esiEmployerRate: number; esiCeiling: number; ptAmount: number; ptAbove: number; shopLat: number | null }
 
 @Component({
   imports: [FormsModule, RouterLink, ScheduleSettings, BranchSettings, ChangePassword],
@@ -23,6 +24,18 @@ interface Values { lateFine: number; radius: number; selfieDays: number; leaveDa
       <div class="card">Shop location: {{ v.shopLat === null ? 'not set' : 'set' }}<br>
         <span class="mu">Set it while standing in the shop. Without it, check-ins need approval.</span>
         <button class="pri" (click)="setShop()">Use my current location</button></div>
+      <h2>PF, ESI and professional tax</h2>
+      <form class="card" #s="ngForm" (ngSubmit)="saveStatutory(s.value)">
+        <div class="mu">PF and ESI are deducted only for staff marked for them on their own page. Rates and limits change and differ by state: confirm them with your accountant.</div>
+        <label>PF rate (% of base pay)</label><input name="pfRate" type="number" min="0" max="100" step="0.01" [ngModel]="v.pfRate" required>
+        <label>PF only on base pay up to (₹ a month)</label><input name="pfCeiling" type="number" min="0" [ngModel]="v.pfCeiling" required>
+        <label>ESI rate, employee (% of gross pay)</label><input name="esiRate" type="number" min="0" max="100" step="0.01" [ngModel]="v.esiRate" required>
+        <label>ESI rate, employer (%)</label><input name="esiEmployerRate" type="number" min="0" max="100" step="0.01" [ngModel]="v.esiEmployerRate" required>
+        <label>ESI only when the month's gross pay is up to (₹)</label><input name="esiCeiling" type="number" min="0" [ngModel]="v.esiCeiling" required>
+        <label>Professional tax a month (₹, 0 for none)</label><input name="ptAmount" type="number" min="0" [ngModel]="v.ptAmount" required>
+        <label>Professional tax only when gross pay is above (₹)</label><input name="ptAbove" type="number" min="0" [ngModel]="v.ptAbove" required>
+        <button class="pri" [disabled]="s.invalid">Save PF, ESI and tax</button>
+      </form>
     }
     <branch-settings />
     <schedule-settings />
@@ -46,6 +59,12 @@ export class Settings {
 
   async save(value: object) {
     await this.api.call('PUT', '/api/settings', value);
+    this.api.toast('Saved');
+  }
+
+  async saveStatutory(value: object) {
+    await this.api.call('PUT', '/api/settings/statutory', value);
+    await this.load();
     this.api.toast('Saved');
   }
 

@@ -92,10 +92,11 @@ class PayrollController {
       var d = p.days();
       store.db.sql("""
           INSERT INTO payslips (staff_id, pay_month, status, base, overtime, bonus, fine, deduction, advance, net,
-            present, late, half, absent, leave_days, ot_hours, worked_minutes)
-          VALUES (?, ?, 'FINALISED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
+            present, late, half, absent, leave_days, ot_hours, worked_minutes, pf, esi, pt, employer_pf, employer_esi)
+          VALUES (?, ?, 'FINALISED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
           .params(r.id(), month.toString(), p.base(), p.overtime(), p.bonus(), p.fine(), p.deduction(), p.advance(), p.net(),
-              d.present(), d.late(), d.half(), d.absent(), d.leave(), d.otHours(), p.workedMinutes()).update();
+              d.present(), d.late(), d.half(), d.absent(), d.leave(), d.otHours(), p.workedMinutes(), p.pf(), p.esi(), p.pt(),
+              p.employerPf(), p.employerEsi()).update();
       store.db.sql("UPDATE staff SET advance_balance = advance_balance - ? WHERE id = ?").params(p.advance(), r.id()).update();
       audit.log("salary.finalised", r.name(), month + ", net " + p.net());
     }

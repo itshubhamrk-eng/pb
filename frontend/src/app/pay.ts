@@ -15,7 +15,7 @@ import { Adjustment, Api, PayRow, download, hours, money, today } from './api';
           <div class="mu">Late {{ r.slip.days.late }} · Half {{ r.slip.days.half }} · Absent {{ r.slip.days.absent }} · OT {{ r.slip.days.otHours }}h · Advance due {{ money(r.advanceDue) }}</div>
         } @else {
           <div class="row"><span><b>{{ r.name }}</b> <span [class]="r.status === 'PAID' ? 'ok' : 'wa'">{{ label[r.status] }}{{ r.paidOn ? ' on ' + r.paidOn : '' }}</span></span><b>{{ money(r.slip.net) }}</b></div>
-          <div class="mu">{{ money(r.rate) }} {{ r.type }}@if (r.type === 'hourly') { · {{ hours(r.slip.workedMinutes) }} worked }<br>Base {{ money(r.slip.base) }} · OT {{ money(r.slip.overtime) }} · Bonus {{ money(r.slip.bonus) }} · Fine −{{ money(r.slip.fine) }} · Deduction −{{ money(r.slip.deduction) }} · Advance −{{ money(r.slip.advance) }}<br>
+          <div class="mu">{{ money(r.rate) }} {{ r.type }}@if (r.type === 'hourly') { · {{ hours(r.slip.workedMinutes) }} worked }<br>Base {{ money(r.slip.base) }} · OT {{ money(r.slip.overtime) }} · Bonus {{ money(r.slip.bonus) }} · Fine −{{ money(r.slip.fine) }} · @if (r.slip.pf + r.slip.esi + r.slip.pt) { PF −{{ money(r.slip.pf) }} · ESI −{{ money(r.slip.esi) }} · Prof. tax −{{ money(r.slip.pt) }} · } Deduction −{{ money(r.slip.deduction) }} · Advance −{{ money(r.slip.advance) }}<br>
             P {{ r.slip.days.present }} · L {{ r.slip.days.late }} · H {{ r.slip.days.half }} · A {{ r.slip.days.absent }} · Leave {{ r.slip.days.leave }}</div>
           @for (a of r.adjustments; track a.id) {
             <div class="row mu"><span>{{ a.kind === 'BONUS' ? 'Bonus' : 'Deduction' }} {{ money(a.amount) }}: {{ a.reason }}</span>
@@ -37,6 +37,9 @@ import { Adjustment, Api, PayRow, download, hours, money, today } from './api';
     } @empty { <div class="card mu">Add staff from Home first.</div> }
     @if (report) {
       <button class="pri" (click)="csv()">Download CSV</button>
+      <button class="pri" (click)="statutory()">PF, ESI and tax report (CSV)</button>
+      <button class="pri" (click)="payout()">Bank payout file (CSV)</button>
+      <div class="card mu">The payout file lists finalised, unpaid salaries with account details, for your bank's bulk payment upload. This app sends no money. Your bank may need its own column layout.</div>
     } @else {
       <div class="card row"><span>Month total</span><span>{{ money(total()) }}</span></div>
       @if (count('DRAFT') && month <= max) { <button class="pri" (click)="finalise()">Finalise salaries</button> }
@@ -110,18 +113,39 @@ export class Pay {
 
   async copy(r: PayRow) {
     const p = r.slip;
-    const text = `Payslip ${this.month}\n${r.name}\nBase: ${money(p.base)}\nOvertime: ${money(p.overtime)}\nBonus: ${money(p.bonus)}\nLate fine: -${money(p.fine)}\nDeduction: -${money(p.deduction)}\nAdvance: -${money(p.advance)}\nNet: ${money(p.net)}`;
+    const text = `Payslip ${this.month}\n${r.name}\nBase: ${money(p.base)}\nOvertime: ${money(p.overtime)}\nBonus: ${money(p.bonus)}\nLate fine: -${money(p.fine)}\nPF: -${money(p.pf)}\nESI: -${money(p.esi)}\nProfessional tax: -${money(p.pt)}\nDeduction: -${money(p.deduction)}\nAdvance: -${money(p.advance)}\nNet: ${money(p.net)}`;
     try { await navigator.clipboard.writeText(text); this.api.toast('Payslip copied'); } catch { alert(text); }
   }
 
-  csv() {
+  private save(name: string, rows: unknown[][]) {
     // A leading quote stops spreadsheet programs running a name as a formula.
     const cell = (v: unknown) => `"${String(v).replace(/^[=+\-@]/, "'$&").replace(/"/g, '""')}"`;
+    download(`${name}-${this.month}.csv`, rows.map((r) => r.map(cell).join(',')).join('\n'), 'text/csv');
+  }
+
+  statutory() {
+    const rows: unknown[][] = [['Name', 'UAN', 'ESI number', 'Gross pay', 'Employee PF', 'Employer PF', 'Employee ESI', 'Employer ESI', 'Professional tax', 'Status']];
+    for (const r of this.rows()) {
+      const p = r.slip;
+      rows.push([r.name, r.ids.uan, r.ids.esiNumber, p.base + p.overtime + p.bonus, p.pf, p.employerPf, p.esi, p.employerEsi, p.pt, this.label[r.status]]);
+    }
+    this.save('staffbook-pf-esi', rows);
+  }
+
+  payout() {
+    const due = this.rows().filter((r) => r.status === 'FINALISED' && r.slip.net > 0);
+    if (!due.length) return this.api.toast('No finalised, unpaid salaries in this month');
+    const rows: unknown[][] = [['Name', 'Account number', 'IFSC', 'UPI ID', 'Amount', 'Note']];
+    for (const r of due) rows.push([r.name, r.ids.bankAccount, r.ids.ifsc, r.ids.upi, r.slip.net, `Salary ${this.month}`]);
+    this.save('staffbook-payout', rows);
+  }
+
+  csv() {
     const rows: unknown[][] = [['Name', 'Present', 'Late', 'Half', 'Absent', 'Leave', 'OT hours', 'Bonus', 'Deduction', 'Net pay', 'Status']];
     for (const r of this.rows()) {
       const d = r.slip.days;
       rows.push([r.name, d.present, d.late, d.half, d.absent, d.leave, d.otHours, r.slip.bonus, r.slip.deduction, r.slip.net, this.label[r.status]]);
     }
-    download(`staffbook-${this.month}.csv`, rows.map((r) => r.map(cell).join(',')).join('\n'), 'text/csv');
+    this.save('staffbook', rows);
   }
 }

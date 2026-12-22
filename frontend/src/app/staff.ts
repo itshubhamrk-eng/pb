@@ -40,6 +40,17 @@ interface Profile { staff: Staff; net: Slip; username: string | null; consentAt:
         <label>Reason</label><input name="reason" ngModel required maxlength="200">
         <button class="pri" [disabled]="c.invalid">Change salary</button>
       </form>
+      <h2>PF, ESI and bank</h2>
+      <form class="card" #b="ngForm" (ngSubmit)="savePayroll(b.value)">
+        <label>Provident fund (PF)</label><select name="pf" [ngModel]="p.staff.pf"><option [ngValue]="false">Not deducted</option><option [ngValue]="true">Deducted from salary</option></select>
+        <label>ESI</label><select name="esi" [ngModel]="p.staff.esi"><option [ngValue]="false">Not deducted</option><option [ngValue]="true">Deducted from salary</option></select>
+        <label>UAN (PF number)</label><input name="uan" inputmode="numeric" [ngModel]="p.staff.uan" pattern="[0-9]{0,12}">
+        <label>ESI number</label><input name="esiNumber" inputmode="numeric" [ngModel]="p.staff.esiNumber" pattern="[0-9]{0,17}">
+        <label>Bank account number</label><input name="bankAccount" inputmode="numeric" autocomplete="off" [ngModel]="p.staff.bankAccount" pattern="[0-9]{0,18}">
+        <label>IFSC</label><input name="ifsc" autocomplete="off" [ngModel]="p.staff.ifsc" pattern="([A-Z]{4}0[A-Z0-9]{6})?" maxlength="11">
+        <label>UPI ID</label><input name="upi" autocomplete="off" [ngModel]="p.staff.upi" maxlength="60">
+        <button class="pri" [disabled]="b.invalid">Save PF, ESI and bank</button>
+      </form>
       <h2>Give advance</h2>
       <form class="card" #a="ngForm" (ngSubmit)="advance(a.value); a.resetForm()">
         <label>Amount</label><input name="amount" type="number" min="1" ngModel required>
@@ -106,6 +117,12 @@ export class StaffProfile {
     this.username = this.password = '';
     await this.load();
     this.api.toast('Login saved');
+  }
+
+  async savePayroll(value: object) {
+    await this.api.call('PUT', `/api/staff/${this.id}/payroll-details`, value);
+    await this.load();
+    this.api.toast('Saved');
   }
 
   async setManager(manager: boolean) {

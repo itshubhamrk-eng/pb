@@ -18,7 +18,8 @@ public class Store {
 
   public record Staff(long id, String name, String job, String type, int rate, int advance, int installment,
       String phone, String address, LocalDate joiningDate, LocalDate exitDate, String emergencyName,
-      String emergencyPhone, boolean active, Long shiftId, Long branchId) {}
+      String emergencyPhone, boolean active, Long shiftId, Long branchId, boolean pf, boolean esi, String uan,
+      String esiNumber, String bankAccount, String ifsc, String upi) {}
 
   public record Branch(long id, String name, Double lat, Double lng) {}
 
@@ -26,7 +27,8 @@ public class Store {
 
   public record Shift(long id, String name, String start, String end, int graceMinutes, Integer weeklyOff) {}
 
-  public record Settings(int lateFine, int radius, Double shopLat, Double shopLng, int selfieDays, int leaveDays) {}
+  public record Settings(int lateFine, int radius, Double shopLat, Double shopLng, int selfieDays, int leaveDays,
+      double pfRate, int pfCeiling, double esiRate, double esiEmployerRate, int esiCeiling, int ptAmount, int ptAbove) {}
 
   private final Clock clock;
   public final JdbcClient db;
@@ -46,7 +48,8 @@ public class Store {
           ORDER BY r.effective_month DESC LIMIT 1), rate) AS rate,
         advance_balance AS advance, installment, phone, address,
         joining_date AS joiningDate, exit_date AS exitDate, emergency_name AS emergencyName,
-        emergency_phone AS emergencyPhone, active, shift_id AS shiftId, branch_id AS branchId FROM staff""";
+        emergency_phone AS emergencyPhone, active, shift_id AS shiftId, branch_id AS branchId,
+        pf, esi, uan, esi_number AS esiNumber, bank_account AS bankAccount, ifsc, upi FROM staff""";
 
   private static final String SHIFT =
       "SELECT id, name, start_time AS start, end_time AS end, grace_minutes AS graceMinutes, weekly_off AS weeklyOff FROM shift";
@@ -89,7 +92,9 @@ public class Store {
   }
 
   public Settings settings() {
-    return db.sql("SELECT late_fine, radius, shop_lat, shop_lng, selfie_days, leave_days FROM settings WHERE id = 1").query(Settings.class).single();
+    return db.sql("""
+        SELECT late_fine, radius, shop_lat, shop_lng, selfie_days, leave_days, pf_rate, pf_ceiling, esi_rate,
+          esi_employer_rate, esi_ceiling, pt_amount, pt_above FROM settings WHERE id = 1""").query(Settings.class).single();
   }
 
   public List<Branch> branches() {
