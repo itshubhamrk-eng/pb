@@ -14,6 +14,17 @@ export interface Slip { base: number; overtime: number; bonus: number; fine: num
 export interface Adjustment { id: number; kind: 'BONUS' | 'DEDUCTION'; amount: number; reason: string }
 export interface PayRow { id: number; name: string; type: PayType; rate: number; status: 'DRAFT' | 'FINALISED' | 'PAID'; paidOn: string | null; active: boolean; advanceDue: number; slip: Slip; adjustments: Adjustment[] }
 export interface Mark { status?: string; otHours?: number; checkIn?: string; checkOut?: string; workedMinutes?: number; requestedAt?: string; pending?: string; note?: string }
+
+/** Shrinks a photo to at most 640px and returns it as base64 JPEG. Rejects when the file is not an image. */
+export async function photo(file: File): Promise<string> {
+  const image = await createImageBitmap(file);
+  const scale = Math.min(1, 640 / Math.max(image.width, image.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(image.width * scale);
+  canvas.height = Math.round(image.height * scale);
+  canvas.getContext('2d')!.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/jpeg', 0.7).split(',')[1];
+}
 export const hours = (m: number) => `${Math.floor(m / 60)}h ${m % 60}m`;
 
 export const NAMES: Record<string, string> = { P: 'Present', L: 'Late', H: 'Half', A: 'Absent', V: 'Leave' };

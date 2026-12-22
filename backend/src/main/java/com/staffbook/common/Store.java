@@ -22,7 +22,7 @@ public class Store {
 
   public record Shift(long id, String name, String start, String end, int graceMinutes, Integer weeklyOff) {}
 
-  public record Settings(int lateFine, int radius, Double shopLat, Double shopLng) {}
+  public record Settings(int lateFine, int radius, Double shopLat, Double shopLng, int selfieDays) {}
 
   private final Clock clock;
   public final JdbcClient db;
@@ -85,7 +85,7 @@ public class Store {
   }
 
   public Settings settings() {
-    return db.sql("SELECT late_fine, radius, shop_lat, shop_lng FROM settings WHERE id = 1").query(Settings.class).single();
+    return db.sql("SELECT late_fine, radius, shop_lat, shop_lng, selfie_days FROM settings WHERE id = 1").query(Settings.class).single();
   }
 
   /** True once the month is finalised or paid for this person; their records for it are then locked. */
@@ -100,6 +100,11 @@ public class Store {
           requested_at AS requestedAt, pending_note AS pending, note
         FROM attendance WHERE staff_id = ? AND work_date = ?""")
         .params(staffId, date).query().listOfRows().stream().findFirst().orElse(Map.of());
+  }
+
+  public boolean hasSelfie(long staffId, LocalDate date) {
+    return db.sql("SELECT COUNT(*) FROM punch WHERE staff_id = ? AND work_date = ? AND selfie IS NOT NULL")
+        .params(staffId, date).query(Integer.class).single() > 0;
   }
 
   /** Holds this person's row until the transaction ends, so a pay run cannot slip in between check and write. */

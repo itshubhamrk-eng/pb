@@ -6,7 +6,7 @@ import { EmployeeFields, details } from './details';
 
 interface Summary {
   present: number; absent: number; late: number; toPay: number; advances: number;
-  pending: { id: number; name: string; note: string }[]; staff: Staff[];
+  pending: { id: number; name: string; note: string; date: string; selfie: boolean }[]; staff: Staff[];
 }
 
 @Component({
@@ -25,7 +25,8 @@ interface Summary {
       @if (d.pending.length) {
         <h2>Check-ins to approve</h2>
         @for (p of d.pending; track p.id) {
-          <div class="card row"><span>{{ p.name }}<br><span class="mu">{{ p.note }}</span></span>
+          <div class="card row">@if (p.selfie) { <img [src]="'/api/attendance/' + p.date + '/' + p.id + '/selfie'" [alt]="'Selfie of ' + p.name" style="width:64px;height:64px;object-fit:cover;border-radius:8px"> }
+            <span style="flex:1">{{ p.name }}<br><span class="mu">{{ p.note }}</span></span>
             <span><button class="small" (click)="decide(p.id, 'approve')">Approve</button> <button class="small" (click)="decide(p.id, 'reject')">Reject</button></span></div>
         }
       }

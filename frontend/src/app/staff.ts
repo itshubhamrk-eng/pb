@@ -6,7 +6,7 @@ import { EmployeeFields, details } from './details';
 
 interface Pay { type: PayType; rate: number }
 interface Revision extends Pay { id: number; month: string; reason: string }
-interface Profile { staff: Staff; net: Slip; username: string | null; starting: Pay; revisions: Revision[] }
+interface Profile { staff: Staff; net: Slip; username: string | null; consentAt: string | null; starting: Pay; revisions: Revision[] }
 
 @Component({
   imports: [FormsModule, RouterLink, EmployeeFields],
@@ -14,7 +14,8 @@ interface Profile { staff: Staff; net: Slip; username: string | null; starting: 
     @if (profile(); as p) {
       <header><h1>{{ p.staff.name }}</h1><a class="btn small" routerLink="/home">Back</a></header>
       <div class="card">{{ p.staff.job }}<br><span class="mu">{{ money(p.staff.rate) }} {{ p.staff.type }}</span>
-        @if (!p.staff.active) { <br><span class="wa">Left on {{ p.staff.exitDate }}</span> }</div>
+        @if (!p.staff.active) { <br><span class="wa">Left on {{ p.staff.exitDate }}</span> }
+        <br><span class="mu">{{ p.consentAt ? 'Agreed to selfie and location on ' + p.consentAt : 'Has not agreed to selfie and location yet' }}</span></div>
       <h2>Details</h2>
       <form class="card" #e="ngForm" (ngSubmit)="edit(e.value)">
         <employee-fields [staff]="p.staff" />

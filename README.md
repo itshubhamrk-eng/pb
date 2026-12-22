@@ -7,6 +7,8 @@ Needs Java 21, Maven, Node, MySQL 8.4 and Redis (`MYSQL_HOME` if MySQL is not th
     ./run.sh start   # http://localhost:8080
     ./run.sh test    # backend tests, uses the separate staffbook_test database
     ./run.sh stop    # stops the private MySQL and Redis (stop the app with Ctrl+C first)
+    ./run.sh owner-password [username]            # set the owner's password (or create the owner) on this computer
+    ./run.sh decrypt-backup <file.enc> <out.sql>  # open an off-site backup
 
 ## Features
 
@@ -14,6 +16,10 @@ Needs Java 21, Maven, Node, MySQL 8.4 and Redis (`MYSQL_HOME` if MySQL is not th
 - Work time: shifts, weekly off, holidays, check-in and check-out, hours, late and half day, corrections with a reason.
 - Salary: monthly, daily and hourly pay, overtime, late fine, advances. Monthly pay is limited to days employed in the month someone joins or leaves.
 - Salary changes from a chosen month, with history. Bonus and deduction entries with a reason. A month is draft, then finalised (can be reopened), then paid (locked). Payslip PDFs once finalised.
+- Passwords: everyone can change their own; changing one ends that person's other sessions.
+- Check-in selfies are saved in `data/selfies/` and deleted after the number of days in Settings (default 90).
+  Staff agree once to selfie, location and time being saved before their first check-in.
+- Staff screens in English or Hindi.
 - History of changes, under Settings.
 - Times follow `APP_ZONE` (default `Asia/Kolkata`).
 
@@ -22,4 +28,17 @@ Needs Java 21, Maven, Node, MySQL 8.4 and Redis (`MYSQL_HOME` if MySQL is not th
 - MySQL runs on port 33307 and Redis on 63800, both only on this computer. Data and generated passwords are in `data/`.
 - `data/backups/` holds SQL dumps: hourly (last 48) and daily (last 30), taken while the app runs.
   To restore one, stop the app, keep MySQL running and load the file into the `staffbook` database with the `mysql` client.
+- Off-site backup: start with `OFFSITE_DIR=/path/to/another/drive ./run.sh start`. Each day's dump is copied there,
+  encrypted with `BACKUP_PASSPHRASE` from `data/env`. Keep a copy of that passphrase somewhere else: without it the
+  copies cannot be opened.
 - `old-node/` is the earlier Node version, no longer used.
+
+## Going live
+
+The app listens on this computer only. To use it from phones, put it on a server behind a reverse proxy that
+provides HTTPS (for example Caddy or nginx with a certificate), forwarding to port 8080, and start it with:
+
+    SECURE=true FORWARD_HEADERS=native ./run.sh start
+
+`SECURE=true` sends the login cookie over HTTPS only. Create the owner on the server with `./run.sh owner-password <username>`.
+Phones need HTTPS for the camera and location to work. This setup has not been tried on a real server yet.

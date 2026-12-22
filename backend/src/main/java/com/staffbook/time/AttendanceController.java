@@ -23,10 +23,12 @@ class AttendanceController {
 
   private final Store store;
   private final AttendanceService attendance;
+  private final SelfieStore selfies;
   private final Audit audit;
   private final Clock clock;
 
-  AttendanceController(Store store, AttendanceService attendance, Audit audit, Clock clock) {
+  AttendanceController(Store store, AttendanceService attendance, SelfieStore selfies, Audit audit, Clock clock) {
+    this.selfies = selfies;
     this.store = store;
     this.attendance = attendance;
     this.audit = audit;
@@ -43,12 +45,21 @@ class AttendanceController {
       row.put("id", s.id());
       row.put("name", s.name());
       row.put("off", store.dayOff(s, date));
+      row.put("selfie", store.hasSelfie(s.id(), date));
       var shift = store.shiftOf(s);
       row.put("shift", shift == null ? null : shift.name() + " " + shift.start() + "–" + shift.end());
       row.put("mark", mark);
       rows.add(row);
     }
     return rows;
+  }
+
+  /** The latest check-in photo for that person and day. */
+  @GetMapping(value = "/attendance/{date}/{id}/selfie", produces = "image/jpeg")
+  byte[] selfie(@PathVariable LocalDate date, @PathVariable long id) {
+    return selfies.read(store.db.sql("""
+        SELECT selfie FROM punch WHERE staff_id = ? AND work_date = ? AND selfie IS NOT NULL ORDER BY id DESC LIMIT 1""")
+        .params(id, date).query(String.class).optional().orElse(null));
   }
 
   private void editable(long staffId, LocalDate date) {

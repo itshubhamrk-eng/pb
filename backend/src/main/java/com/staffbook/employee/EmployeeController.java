@@ -14,6 +14,7 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.ThreadLocalRandom;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.transaction.annotation.Transactional;
@@ -99,6 +100,8 @@ class EmployeeController {
     out.put("revisions", store.db.sql("""
         SELECT id, effective_month AS month, pay_type AS type, rate, reason FROM salary_revision
         WHERE staff_id = ? ORDER BY effective_month DESC""").param(id).query().listOfRows());
+    out.put("consentAt", store.db.sql("SELECT DATE_FORMAT(consent_at, '%Y-%m-%d') FROM staff WHERE id = ?").param(id)
+        .query(String.class).optional().orElse(null));
     out.put("username", store.db.sql("SELECT username FROM users WHERE staff_id = ?").param(id)
         .query(String.class).optional().orElse(null));
     return out;
@@ -186,8 +189,8 @@ class EmployeeController {
         .params(c.name(), id).query(Integer.class).single();
     if (taken > 0) throw bad("Username is taken");
     store.db.sql("DELETE FROM users WHERE staff_id = ?").param(id).update();
-    store.db.sql("INSERT INTO users (username, password_hash, role, staff_id) VALUES (?, ?, 'STAFF', ?)")
-        .params(c.name(), encoder.encode(c.password()), id).update();
+    store.db.sql("INSERT INTO users (username, password_hash, role, staff_id, stamp) VALUES (?, ?, 'STAFF', ?, ?)")
+        .params(c.name(), encoder.encode(c.password()), id, ThreadLocalRandom.current().nextLong()).update();
     audit.log("login.set", staff.name(), "username " + c.name());
   }
 }

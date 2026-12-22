@@ -13,6 +13,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.LocalDate;
 import java.time.YearMonth;
+import java.util.Base64;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
@@ -27,7 +28,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 /** Runs against the throwaway test database that run.sh creates. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
     properties = {"spring.datasource.url=jdbc:mysql://127.0.0.1:${DB_PORT:33307}/staffbook_test?allowPublicKeyRetrieval=true",
-        "spring.data.redis.database=1", "app.backup.dir=target/test-backups"})
+        "spring.data.redis.database=1", "app.backup.dir=target/test-backups", "app.selfie.dir=target/test-selfies"})
 class ApiTest {
   static final String PASSWORD = "test-only-password";
   static final ZoneId ZONE = ZoneId.of("Asia/Kolkata");
@@ -117,7 +118,14 @@ class ApiTest {
     assertEquals(200, staff.login("/api/login", "amit", PASSWORD));
     assertEquals(403, staff.status("GET", "/api/home", null));
     assertEquals(403, staff.status("GET", "/api/backup", null));
-    var checked = staff.send("POST", "/api/me/checkin", "{}");
+    String selfie = "{\"selfie\":\"" + Base64.getEncoder().encodeToString(new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 1, 2}) + "\"}";
+    assertEquals(409, staff.status("POST", "/api/me/checkin", selfie), "consent comes first");
+    assertEquals(200, staff.status("POST", "/api/me/consent", null));
+    assertEquals(400, staff.status("POST", "/api/me/checkin", "{\"selfie\":\"aGVsbG8=\"}"), "not a photo");
+    assertEquals(400, staff.status("POST", "/api/me/checkin", "{}"), "selfie is required");
+    var checked = staff.send("POST", "/api/me/checkin", selfie);
+    assertEquals(200, owner.status("GET", "/api/attendance/" + TODAY + "/" + id + "/selfie", null));
+    assertEquals(403, staff.status("GET", "/api/attendance/" + TODAY + "/" + id + "/selfie", null));
     assertTrue(checked.body().contains("location not verified"), checked.body());
     assertEquals(409, staff.status("POST", "/api/me/checkin", "{}"));
     assertTrue(owner.send("GET", "/api/home", null).body().contains("location not verified"));
@@ -173,6 +181,9 @@ class ApiTest {
     assertTrue(owner.send("GET", "/api/staff/" + id, null).body().contains("\"advance\":100"));
     assertEquals(409, owner.status("POST", adjust, "{\"staffId\":" + id + ",\"kind\":\"BONUS\",\"amount\":50,\"reason\":\"late\"}"));
     assertEquals(409, owner.status("POST", payUrl, "{\"month\":\"" + month + "\",\"type\":\"daily\",\"rate\":700,\"reason\":\"x\"}"));
+    assertEquals(200, owner.status("PUT", "/api/staff/" + id + "/login", "{\"username\":\"amit\",\"password\":\"" + PASSWORD + "\"}"));
+    assertEquals(401, staff.status("GET", "/api/me", null), "a replaced login ends its old sessions");
+    assertEquals(200, staff.login("/api/login", "amit", PASSWORD));
     assertTrue(staff.send("GET", "/api/me", null).body().contains("\"bonus\":50"));
     assertEquals(409, owner.status("PUT", "/api/attendance/" + TODAY + "/" + id, "{\"status\":\"A\",\"otHours\":0}"));
 
@@ -192,8 +203,15 @@ class ApiTest {
         "{\"staff\":[{\"id\":1,\"name\":\"x\"}],\"attendance\":[],\"advances\":[],\"payslips\":[],\"settings\":[]}"));
     assertTrue(owner.send("GET", "/api/home", null).body().contains("Amit"), "bad restore changes nothing");
 
-    for (int i = 0; i < 5; i++) assertEquals(401, nobody.login("/api/login", "owner", "wrong-password"));
-    assertEquals(429, nobody.login("/api/login", "owner", PASSWORD));
+    var owner2 = new Client().open();
+    assertEquals(200, owner2.login("/api/login", "owner", PASSWORD));
+    assertEquals(400, owner.status("POST", "/api/password", "{\"current\":\"wrong-password\",\"next\":\"another-test-password\"}"));
+    assertEquals(200, owner.status("POST", "/api/password", "{\"current\":\"" + PASSWORD + "\",\"next\":\"another-test-password\"}"));
+    assertEquals(200, owner.status("GET", "/api/home", null), "the session that changed it stays");
+    assertEquals(401, owner2.status("GET", "/api/home", null), "other sessions end");
+    assertEquals(401, owner2.login("/api/login", "owner", PASSWORD));
+    for (int i = 0; i < 4; i++) assertEquals(401, nobody.login("/api/login", "owner", "wrong-password")); // five with the one above
+    assertEquals(429, nobody.login("/api/login", "owner", "another-test-password"));
     assertEquals(204, owner.status("POST", "/api/logout", null));
     assertEquals(401, owner.status("GET", "/api/home", null));
   }

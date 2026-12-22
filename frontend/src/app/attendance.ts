@@ -2,7 +2,7 @@ import { Component, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Api, Mark, NAMES, hours, today } from './api';
 
-interface Row { id: number; name: string; off: string | null; shift: string | null; mark: Mark }
+interface Row { id: number; name: string; off: string | null; shift: string | null; selfie: boolean; mark: Mark }
 
 @Component({
   imports: [FormsModule],
@@ -33,6 +33,10 @@ interface Row { id: number; name: string; off: string | null; shift: string | nu
             <button class="pri">Save times</button>
           </form>
         }
+        @if (r.selfie) {
+          <button type="button" class="small" (click)="showing = showing === r.id ? 0 : r.id">{{ showing === r.id ? 'Hide selfie' : 'Selfie' }}</button>
+          @if (showing === r.id) { <img [src]="'/api/attendance/' + date + '/' + r.id + '/selfie'" [alt]="'Selfie of ' + r.name" style="display:block;max-width:100%;border-radius:8px;margin:6px 0"> }
+        }
         <button type="button" class="small" (click)="editing = editing === r.id ? 0 : r.id">{{ editing === r.id ? 'Close' : 'Edit times' }}</button>
       </div>
     } @empty { <div class="card mu">Add staff from Home first.</div> }
@@ -46,6 +50,7 @@ export class Attendance {
   max = today();
   date = today();
   editing = 0;
+  showing = 0;
   rows = signal<Row[]>([]);
 
   constructor() { this.load(); }

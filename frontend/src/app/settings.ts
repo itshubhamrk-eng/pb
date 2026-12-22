@@ -2,18 +2,20 @@ import { Component, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { Api, download, locate, today } from './api';
+import { ChangePassword } from './password';
 import { ScheduleSettings } from './schedule';
 
-interface Values { lateFine: number; radius: number; shopLat: number | null }
+interface Values { lateFine: number; radius: number; selfieDays: number; shopLat: number | null }
 
 @Component({
-  imports: [FormsModule, RouterLink, ScheduleSettings],
+  imports: [FormsModule, RouterLink, ScheduleSettings, ChangePassword],
   template: `
     <header><h1>Settings</h1><a class="btn small" routerLink="/home">Back</a></header>
     @if (values(); as v) {
       <form class="card" #f="ngForm" (ngSubmit)="save(f.value)">
         <label>Late fine per day (₹)</label><input name="lateFine" type="number" min="0" [ngModel]="v.lateFine" required>
         <label>Allowed check-in distance (metres)</label><input name="radius" type="number" min="10" [ngModel]="v.radius" required>
+        <label>Delete check-in selfies after (days)</label><input name="selfieDays" type="number" min="1" max="3650" [ngModel]="v.selfieDays" required>
         <button class="pri" [disabled]="f.invalid">Save</button>
       </form>
       <div class="card">Shop location: {{ v.shopLat === null ? 'not set' : 'set' }}<br>
@@ -23,6 +25,8 @@ interface Values { lateFine: number; radius: number; shopLat: number | null }
     <schedule-settings />
     <h2>Records</h2>
     <a class="card btn" routerLink="/history">History of changes</a>
+    <h2>Password</h2>
+    <change-password />
     <h2>Backup</h2>
     <div class="card"><span class="mu">The server keeps hourly and daily copies. Download one to keep on another device.</span>
       <button class="pri" (click)="backup()">Download backup</button>
