@@ -1,6 +1,9 @@
-package com.staffbook;
+package com.staffbook.admin;
 
-import static com.staffbook.AuthController.bad;
+import static com.staffbook.common.Errors.bad;
+
+import com.staffbook.common.Audit;
+import com.staffbook.common.Store;
 
 import java.io.IOException;
 import java.net.URI;
@@ -20,17 +23,28 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api")
 class BackupController {
   // Parents before children, so inserts satisfy foreign keys.
-  private static final List<String> TABLES = List.of("staff", "attendance", "advances", "payslips", "settings");
+  private static final List<String> TABLES = List.of("shift", "branch", "staff", "attendance", "advances", "payslips", "settings", "holiday",
+      "punch", "salary_revision", "adjustment", "leave_request", "notice");
+  // Added later, so older backup files do not have them.
+  private static final List<String> OPTIONAL = List.of("shift", "branch", "holiday", "punch", "salary_revision", "adjustment",
+      "leave_request", "notice");
 
   private final Store store;
+  private final Audit audit;
   private final Path dir;
   private final String mysqldump;
   private final String url;
   private final String password;
+  private final Path offsite;
+  private final String passphrase;
 
-  BackupController(Store store, @Value("${app.backup.dir}") Path dir, @Value("${app.backup.mysqldump}") String mysqldump,
-      @Value("${spring.datasource.url}") String url, @Value("${spring.datasource.password}") String password) {
+  BackupController(Store store, Audit audit, @Value("${app.backup.dir}") Path dir, @Value("${app.backup.mysqldump}") String mysqldump,
+      @Value("${spring.datasource.url}") String url, @Value("${spring.datasource.password}") String password,
+      @Value("${app.backup.offsite}") String offsite, @Value("${app.backup.passphrase}") String passphrase) {
+    this.offsite = offsite.isBlank() ? null : Path.of(offsite);
+    this.passphrase = passphrase;
     this.store = store;
+    this.audit = audit;
     this.dir = dir;
     this.mysqldump = mysqldump;
     this.url = url;
@@ -41,9 +55,18 @@ class BackupController {
   void scheduled() throws Exception {
     LocalDateTime now = LocalDateTime.now();
     dump("hour-" + now.format(DateTimeFormatter.ofPattern("yyyy-MM-dd-HH")));
-    dump("day-" + now.toLocalDate());
-    prune("hour-", 48);
-    prune("day-", 30);
+    Path day = dump("day-" + now.toLocalDate());
+    prune(dir, "hour-", 48);
+    prune(dir, "day-", 30);
+    if (offsite != null) copyOffsite(day);
+  }
+
+  /** An encrypted copy of today's dump in a folder outside this computer's data, such as a synced or external drive. */
+  void copyOffsite(Path dump) throws Exception {
+    if (passphrase.isBlank()) throw new IllegalStateException("OFFSITE_DIR is set but BACKUP_PASSPHRASE is not");
+    Files.createDirectories(offsite);
+    Files.write(offsite.resolve(dump.getFileName() + ".enc"), BackupCrypto.encrypt(Files.readAllBytes(dump), passphrase.toCharArray()));
+    prune(offsite, "day-", 30);
   }
 
   Path dump(String name) throws IOException, InterruptedException {
@@ -58,7 +81,7 @@ class BackupController {
     return Files.move(partial, target, StandardCopyOption.REPLACE_EXISTING);
   }
 
-  private void prune(String prefix, int keep) throws IOException {
+  private static void prune(Path dir, String prefix, int keep) throws IOException {
     try (var files = Files.list(dir)) {
       var old = files.filter(f -> f.getFileName().toString().startsWith(prefix)).sorted().toList();
       for (var f : old.subList(0, Math.max(0, old.size() - keep))) Files.delete(f);
@@ -71,7 +94,7 @@ class BackupController {
     for (String table : TABLES) out.put(table, store.db.sql("SELECT * FROM " + table).query().listOfRows().stream()
         .map(row -> {
           var copy = new LinkedHashMap<String, Object>(row);
-          copy.replaceAll((k, v) -> v instanceof java.sql.Date d ? d.toString() : v);
+          copy.replaceAll((k, v) -> v instanceof java.sql.Date || v instanceof java.time.temporal.Temporal ? v.toString() : v);
           return copy;
         }).toList());
     return out;
@@ -80,16 +103,16 @@ class BackupController {
   @PostMapping("/restore")
   @Transactional(rollbackFor = Exception.class)
   void restore(@RequestBody Map<String, List<Map<String, Object>>> data) throws Exception {
-    if (!data.keySet().containsAll(TABLES)) throw bad("Not a StaffBook backup file");
+    if (!data.keySet().containsAll(TABLES.stream().filter(t -> !OPTIONAL.contains(t)).toList())) throw bad("Not a StaffBook backup file");
     dump("before-restore-" + System.currentTimeMillis());
     // Staff logins are removed with their staff rows, so put back the ones whose staff are restored.
-    var logins = store.db.sql("SELECT username, password_hash, staff_id FROM users WHERE role = 'STAFF'").query().listOfRows();
+    var logins = store.db.sql("SELECT username, password_hash, staff_id, stamp, manager FROM users WHERE role = 'STAFF'").query().listOfRows();
     for (String table : TABLES.reversed()) store.db.sql("DELETE FROM " + table).update();
     try {
       for (String table : TABLES) {
         var columns = store.db.sql("SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ?")
             .param(table).query(String.class).list();
-        for (var row : data.get(table)) {
+        for (var row : data.getOrDefault(table, List.of())) {
           // Column names come from the database, never from the uploaded file.
           var use = columns.stream().filter(row::containsKey).toList();
           store.db.sql("INSERT INTO " + table + " (" + String.join(",", use) + ") VALUES ("
@@ -102,9 +125,10 @@ class BackupController {
     if (store.db.sql("SELECT COUNT(*) FROM settings WHERE id = 1").query(Integer.class).single() != 1)
       throw bad("Backup file has no settings. Nothing was changed.");
     for (var login : logins) {
-      store.db.sql("INSERT INTO users (username, password_hash, role, staff_id) SELECT ?, ?, 'STAFF', id FROM staff WHERE id = ?")
-          .params(login.get("username"), login.get("password_hash"), login.get("staff_id")).update();
+      store.db.sql("INSERT INTO users (username, password_hash, role, staff_id, stamp, manager) SELECT ?, ?, 'STAFF', id, ?, ? FROM staff WHERE id = ?")
+          .params(login.get("username"), login.get("password_hash"), login.get("stamp"), login.get("manager"), login.get("staff_id")).update();
     }
     store.changed();
+    audit.log("backup.restored", "all data", data.get("staff").size() + " staff");
   }
 }

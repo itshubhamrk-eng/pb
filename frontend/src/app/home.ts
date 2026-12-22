@@ -1,15 +1,16 @@
 import { Component, inject, signal } from '@angular/core';
-import { FormsModule } from '@angular/forms';
+import { FormsModule, NgForm } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { Api, Staff, money } from './api';
+import { Approvals } from './approvals';
+import { EmployeeFields, details } from './details';
 
 interface Summary {
-  present: number; absent: number; late: number; toPay: number; advances: number;
-  pending: { id: number; name: string; note: string }[]; staff: Staff[];
+  present: number; absent: number; late: number; toPay: number; advances: number; staff: Staff[];
 }
 
 @Component({
-  imports: [FormsModule, RouterLink],
+  imports: [FormsModule, RouterLink, EmployeeFields, Approvals],
   host: { '(window:focus)': 'load()' },
   template: `
     <header><h1>Home</h1><a class="btn small" routerLink="/settings">Settings</a></header>
@@ -21,24 +22,20 @@ interface Summary {
       </div>
       <div class="card row"><span>Salary to pay this month</span><span>{{ money(d.toPay) }}</span></div>
       <div class="card row"><span>Advances outstanding</span><span>{{ money(d.advances) }}</span></div>
-      @if (d.pending.length) {
-        <h2>Check-ins to approve</h2>
-        @for (p of d.pending; track p.id) {
-          <div class="card row"><span>{{ p.name }}<br><span class="mu">{{ p.note }}</span></span>
-            <span><button class="small" (click)="decide(p.id, 'approve')">Approve</button> <button class="small" (click)="decide(p.id, 'reject')">Reject</button></span></div>
-        }
-      }
+      <approvals (changed)="load()" />
       <h2>Staff</h2>
       @for (s of d.staff; track s.id) {
+        @if (s.active || showLeft) {
         <div class="card row"><span>{{ s.name }}<br><span class="mu">{{ s.job }} · {{ money(s.rate) }} {{ s.type }}</span></span>
-          <a class="btn small" [routerLink]="['/staff', s.id]">Open</a></div>
+          <span>@if (!s.active) { <span class="mu">Left</span> } <a class="btn small" [routerLink]="['/staff', s.id]">Open</a></span></div>
+        }
       }
+      <button class="small" type="button" (click)="showLeft = !showLeft">{{ showLeft ? 'Hide' : 'Show' }} people who left</button>
       <h2>Add staff</h2>
-      <form class="card" #f="ngForm" (ngSubmit)="add(f.value); f.resetForm({ type: 'monthly' })">
-        <label>Name</label><input name="name" ngModel required maxlength="40">
-        <label>Job</label><input name="job" ngModel required maxlength="30">
-        <label>Salary type</label><select name="type" ngModel="monthly"><option value="monthly">Monthly</option><option value="daily">Daily</option></select>
-        <label>Salary or daily wage (₹)</label><input name="rate" type="number" min="1" ngModel required>
+      <form class="card" #f="ngForm" (ngSubmit)="add(f)">
+        <employee-fields />
+        <label>Salary type</label><select name="type" ngModel="monthly"><option value="monthly">Monthly</option><option value="daily">Daily</option><option value="hourly">Hourly</option></select>
+        <label>Salary, daily wage or hourly rate (₹)</label><input name="rate" type="number" min="1" ngModel required>
         <button class="pri" [disabled]="f.invalid">Add staff</button>
       </form>
     }`,
@@ -46,20 +43,18 @@ interface Summary {
 export class Home {
   private api = inject(Api);
   money = money;
+  showLeft = false;
   data = signal<Summary | null>(null);
 
   constructor() { this.load(); }
 
   async load() { this.data.set(await this.api.call<Summary>('GET', '/api/home')); }
 
-  async add(value: object) {
-    await this.api.call('POST', '/api/staff', value);
+  async add(form: NgForm) {
+    const { type, rate, ...rest } = form.value;
+    await this.api.call('POST', '/api/staff', { details: details(rest), pay: { type, rate } });
+    form.resetForm({ type: 'monthly', shiftId: null, branchId: null });
     await this.load();
     this.api.toast('Staff added');
-  }
-
-  async decide(id: number, decision: string) {
-    await this.api.call('POST', `/api/checkins/${id}/${decision}`, {});
-    await this.load();
   }
 }

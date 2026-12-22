@@ -13,8 +13,10 @@ if [ ! -f "$DATA/env" ]; then
   (umask 077; printf 'DB_PASSWORD=%s\nDB_ROOT_PASSWORD=%s\nREDIS_PASSWORD=%s\n' \
     "$(openssl rand -hex 16)" "$(openssl rand -hex 16)" "$(openssl rand -hex 16)" > "$DATA/env")
 fi
+grep -q BACKUP_PASSPHRASE "$DATA/env" || printf 'BACKUP_PASSPHRASE=%s\n' "$(openssl rand -hex 24)" >> "$DATA/env"
 . "$DATA/env"
-export DB_PASSWORD REDIS_PASSWORD DB_PORT REDIS_PORT
+export DB_PASSWORD REDIS_PASSWORD DB_PORT REDIS_PORT BACKUP_PASSPHRASE
+export OFFSITE_DIR="${OFFSITE_DIR:-}" SELFIE_DIR="$DATA/selfies"
 export BACKUP_DIR="$DATA/backups" MYSQLDUMP="$MYSQL_HOME/bin/mysqldump"
 
 running() { [ -f "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null; }
@@ -56,6 +58,10 @@ build() {
 case "${1:-start}" in
   start) services; build; cd backend; mvn -q -DskipTests clean package; exec java -jar target/staffbook.jar ;;
   test) services; cd backend; mvn -q test ;;
+  owner-password|decrypt-backup)
+    services; cd backend; [ -f target/staffbook.jar ] || mvn -q -DskipTests package
+    [ "$1" = owner-password ] && MAIN=com.staffbook.identity.OwnerPassword || MAIN=com.staffbook.admin.DecryptBackup
+    shift; exec java -cp target/staffbook.jar -Dloader.main=$MAIN org.springframework.boot.loader.launch.PropertiesLauncher "$@" ;;
   stop) for f in "$DATA/redis.pid" "$DATA/mysql.pid"; do running "$f" && kill "$(cat "$f")" || true; done ;;
-  *) echo "Usage: ./run.sh [start|test|stop]"; exit 1 ;;
+  *) echo "Usage: ./run.sh [start|test|stop|owner-password [username]|decrypt-backup <file.enc> <out.sql>]"; exit 1 ;;
 esac

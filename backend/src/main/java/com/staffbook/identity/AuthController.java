@@ -1,4 +1,8 @@
-package com.staffbook;
+package com.staffbook.identity;
+
+import static com.staffbook.common.Errors.bad;
+
+import com.staffbook.common.Audit;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -6,6 +10,7 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -22,13 +27,13 @@ import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 @RequestMapping("/api")
-class AuthController {
-  record Credentials(String username, String password) {
-    String name() {
+public class AuthController {
+  public record Credentials(String username, String password) {
+    public String name() {
       return username == null ? "" : username.trim().toLowerCase();
     }
 
-    void check() {
+    public void check() {
       if (!name().matches("[a-z0-9._-]{3,30}")) throw bad("Username: 3 to 30 letters, numbers, dot, dash");
       if (password == null || password.length() < 8 || password.length() > 72) throw bad("Password needs 8 to 72 characters");
     }
@@ -38,16 +43,15 @@ class AuthController {
   private final PasswordEncoder encoder;
   private final UserDetailsService users;
   private final StringRedisTemplate redis;
+  private final Audit audit;
 
-  AuthController(JdbcClient db, PasswordEncoder encoder, UserDetailsService users, StringRedisTemplate redis) {
+  AuthController(JdbcClient db, PasswordEncoder encoder, UserDetailsService users, StringRedisTemplate redis,
+      Audit audit) {
+    this.audit = audit;
     this.db = db;
     this.encoder = encoder;
     this.users = users;
     this.redis = redis;
-  }
-
-  static ResponseStatusException bad(String message) {
-    return new ResponseStatusException(HttpStatus.BAD_REQUEST, message);
   }
 
   private boolean needsSetup() {
@@ -63,24 +67,25 @@ class AuthController {
     return out;
   }
 
-  private Map<String, String> view(Authentication auth) {
+  private Map<String, Object> view(Authentication auth) {
     String role = auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_OWNER")) ? "owner" : "staff";
-    return Map.of("username", auth.getName(), "role", role);
+    boolean manager = auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_MANAGER"));
+    return Map.of("username", auth.getName(), "role", role, "manager", manager);
   }
 
   @PostMapping("/setup")
-  synchronized Map<String, String> setup(@RequestBody Credentials c, HttpServletRequest req, HttpServletResponse res) {
+  synchronized Map<String, Object> setup(@RequestBody Credentials c, HttpServletRequest req, HttpServletResponse res) {
     if (!needsSetup()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Owner account already exists");
     if (!Set.of("127.0.0.1", "0:0:0:0:0:0:0:1", "::1").contains(req.getRemoteAddr()) || req.getHeader("X-Forwarded-For") != null)
       throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Create the owner account on the server computer itself");
     c.check();
-    db.sql("INSERT INTO users (username, password_hash, role) VALUES (?, ?, 'OWNER')")
-        .params(c.name(), encoder.encode(c.password())).update();
+    db.sql("INSERT INTO users (username, password_hash, role, stamp) VALUES (?, ?, 'OWNER', ?)")
+        .params(c.name(), encoder.encode(c.password()), ThreadLocalRandom.current().nextLong()).update();
     return start(c.name(), req, res);
   }
 
   @PostMapping("/login")
-  Map<String, String> login(@RequestBody Credentials c, HttpServletRequest req, HttpServletResponse res) {
+  Map<String, Object> login(@RequestBody Credentials c, HttpServletRequest req, HttpServletResponse res) {
     String key = "login:fail:" + c.name();
     String count = redis.opsForValue().get(key);
     if (count != null && Integer.parseInt(count) >= 5)
@@ -96,13 +101,39 @@ class AuthController {
     return start(c.name(), req, res);
   }
 
-  private Map<String, String> start(String username, HttpServletRequest req, HttpServletResponse res) {
+  record NewPassword(String current, String next) {}
+
+  /** Keeps this session and ends the user's other ones. */
+  @PostMapping("/password")
+  void changePassword(@RequestBody NewPassword p, Authentication auth, HttpServletRequest req) {
+    String key = "password:fail:" + auth.getName();
+    String count = redis.opsForValue().get(key);
+    if (count != null && Integer.parseInt(count) >= 5)
+      throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Too many wrong tries. Wait 15 minutes.");
+    String stored = db.sql("SELECT password_hash FROM users WHERE username = ?").param(auth.getName()).query(String.class).single();
+    if (p.current() == null || p.current().length() > 72 || !encoder.matches(p.current(), stored)) {
+      redis.opsForValue().increment(key);
+      redis.expire(key, Duration.ofMinutes(15));
+      throw bad("Current password is wrong");
+    }
+    if (p.next() == null || p.next().length() < 8 || p.next().length() > 72) throw bad("Password needs 8 to 72 characters");
+    long stamp = ThreadLocalRandom.current().nextLong();
+    db.sql("UPDATE users SET password_hash = ?, stamp = ? WHERE username = ?")
+        .params(encoder.encode(p.next()), stamp, auth.getName()).update();
+    req.getSession().setAttribute(StaleSessionFilter.STAMP, stamp);
+    redis.delete(key);
+    audit.log("password.changed", auth.getName(), "");
+  }
+
+  private Map<String, Object> start(String username, HttpServletRequest req, HttpServletResponse res) {
     var user = users.loadUserByUsername(username);
     var auth = UsernamePasswordAuthenticationToken.authenticated(username, null, user.getAuthorities());
     var context = SecurityContextHolder.createEmptyContext();
     context.setAuthentication(auth);
-    req.getSession(true);
+    var session = req.getSession(true);
     req.changeSessionId();
+    session.setAttribute(StaleSessionFilter.STAMP,
+        db.sql("SELECT stamp FROM users WHERE username = ?").param(username).query(Long.class).single());
     new HttpSessionSecurityContextRepository().saveContext(context, req, res);
     return view(auth);
   }
