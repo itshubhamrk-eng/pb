@@ -20,7 +20,7 @@ interface Summary {
         <div class="card"><b class="no">{{ d.absent }}</b><span class="mu">Absent</span></div>
         <div class="card"><b class="wa">{{ d.late }}</b><span class="mu">Late</span></div>
       </div>
-      <div class="card row"><span>Salary to pay this month</span><span>{{ money(d.toPay) }}</span></div>
+      <div class="card row hero"><span>Salary to pay this month</span><span>{{ money(d.toPay) }}</span></div>
       <div class="card row"><span>Advances outstanding</span><span>{{ money(d.advances) }}</span></div>
       <approvals (changed)="load()" />
       <h2>Staff</h2>
