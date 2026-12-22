@@ -1,13 +1,15 @@
 import { Component, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Api, Mark, NAMES, hours, today } from './api';
+import { Approvals } from './approvals';
 
 interface Row { id: number; name: string; off: string | null; shift: string | null; selfie: boolean; mark: Mark }
 
 @Component({
-  imports: [FormsModule],
+  imports: [FormsModule, Approvals],
   template: `
     <header><h1>Attendance</h1><input type="date" aria-label="Date" [value]="date" [max]="max" (change)="pick($any($event.target).value)"></header>
+    @if (api.user()?.manager) { <approvals (changed)="load()" /> }
     @for (r of rows(); track r.id) {
       <div class="card">
         <div class="row"><span>{{ r.name }}<br><span class="mu">{{ r.off || r.shift || 'No shift' }}</span></span><span class="mu">OT hours
@@ -39,11 +41,11 @@ interface Row { id: number; name: string; off: string | null; shift: string | nu
         }
         <button type="button" class="small" (click)="editing = editing === r.id ? 0 : r.id">{{ editing === r.id ? 'Close' : 'Edit times' }}</button>
       </div>
-    } @empty { <div class="card mu">Add staff from Home first.</div> }
+    } @empty { <div class="card mu">No staff to show.</div> }
     <button class="pri" (click)="allPresent()">Mark unmarked as present</button>`,
 })
 export class Attendance {
-  private api = inject(Api);
+  api = inject(Api);
   names = NAMES;
   codes = Object.keys(NAMES);
   hours = hours;

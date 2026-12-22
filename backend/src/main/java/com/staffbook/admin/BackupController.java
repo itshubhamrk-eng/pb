@@ -23,10 +23,11 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api")
 class BackupController {
   // Parents before children, so inserts satisfy foreign keys.
-  private static final List<String> TABLES = List.of("shift", "staff", "attendance", "advances", "payslips", "settings", "holiday", "punch",
-      "salary_revision", "adjustment");
+  private static final List<String> TABLES = List.of("shift", "branch", "staff", "attendance", "advances", "payslips", "settings", "holiday",
+      "punch", "salary_revision", "adjustment", "leave_request", "notice");
   // Added later, so older backup files do not have them.
-  private static final List<String> OPTIONAL = List.of("shift", "holiday", "punch", "salary_revision", "adjustment");
+  private static final List<String> OPTIONAL = List.of("shift", "branch", "holiday", "punch", "salary_revision", "adjustment",
+      "leave_request", "notice");
 
   private final Store store;
   private final Audit audit;
@@ -105,7 +106,7 @@ class BackupController {
     if (!data.keySet().containsAll(TABLES.stream().filter(t -> !OPTIONAL.contains(t)).toList())) throw bad("Not a StaffBook backup file");
     dump("before-restore-" + System.currentTimeMillis());
     // Staff logins are removed with their staff rows, so put back the ones whose staff are restored.
-    var logins = store.db.sql("SELECT username, password_hash, staff_id, stamp FROM users WHERE role = 'STAFF'").query().listOfRows();
+    var logins = store.db.sql("SELECT username, password_hash, staff_id, stamp, manager FROM users WHERE role = 'STAFF'").query().listOfRows();
     for (String table : TABLES.reversed()) store.db.sql("DELETE FROM " + table).update();
     try {
       for (String table : TABLES) {
@@ -124,8 +125,8 @@ class BackupController {
     if (store.db.sql("SELECT COUNT(*) FROM settings WHERE id = 1").query(Integer.class).single() != 1)
       throw bad("Backup file has no settings. Nothing was changed.");
     for (var login : logins) {
-      store.db.sql("INSERT INTO users (username, password_hash, role, staff_id, stamp) SELECT ?, ?, 'STAFF', id, ? FROM staff WHERE id = ?")
-          .params(login.get("username"), login.get("password_hash"), login.get("stamp"), login.get("staff_id")).update();
+      store.db.sql("INSERT INTO users (username, password_hash, role, staff_id, stamp, manager) SELECT ?, ?, 'STAFF', id, ?, ? FROM staff WHERE id = ?")
+          .params(login.get("username"), login.get("password_hash"), login.get("stamp"), login.get("manager"), login.get("staff_id")).update();
     }
     store.changed();
     audit.log("backup.restored", "all data", data.get("staff").size() + " staff");

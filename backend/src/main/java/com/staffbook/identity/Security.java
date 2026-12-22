@@ -25,6 +25,8 @@ class Security {
             .requestMatchers("/api/session", "/api/setup", "/api/login").permitAll()
             .requestMatchers("/api/me", "/api/me/**").hasRole("STAFF")
             .requestMatchers("/api/logout", "/api/password").authenticated()
+            .requestMatchers("/api/attendance/**", "/api/checkins/**", "/api/leave/**", "/api/approvals")
+            .hasAnyRole("OWNER", "MANAGER")
             .requestMatchers("/api/**").hasRole("OWNER")
             .anyRequest().permitAll())
         .exceptionHandling(e -> e.authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
@@ -39,8 +41,9 @@ class Security {
 
   @Bean
   UserDetailsService users(JdbcClient db) {
-    return name -> db.sql("SELECT username, password_hash, role FROM users WHERE username = ?").param(name)
-        .query((r, i) -> User.withUsername(r.getString(1)).password(r.getString(2)).roles(r.getString(3)).build())
+    return name -> db.sql("SELECT username, password_hash, role, manager FROM users WHERE username = ?").param(name)
+        .query((r, i) -> User.withUsername(r.getString(1)).password(r.getString(2))
+            .roles(r.getBoolean(4) ? new String[] {r.getString(3), "MANAGER"} : new String[] {r.getString(3)}).build())
         .optional().orElseThrow(() -> new UsernameNotFoundException(name));
   }
 }

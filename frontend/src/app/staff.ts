@@ -6,7 +6,7 @@ import { EmployeeFields, details } from './details';
 
 interface Pay { type: PayType; rate: number }
 interface Revision extends Pay { id: number; month: string; reason: string }
-interface Profile { staff: Staff; net: Slip; username: string | null; consentAt: string | null; starting: Pay; revisions: Revision[] }
+interface Profile { staff: Staff; net: Slip; username: string | null; consentAt: string | null; manager: boolean; starting: Pay; revisions: Revision[] }
 
 @Component({
   imports: [FormsModule, RouterLink, EmployeeFields],
@@ -53,6 +53,11 @@ interface Profile { staff: Staff; net: Slip; username: string | null; consentAt:
         <label>Password</label><input name="password" type="password" [(ngModel)]="password" autocomplete="new-password" required>
         <button class="pri">Save login</button>
       </form>
+      @if (p.username) {
+        <div class="card">{{ p.manager ? 'Manager of their branch.' : 'Not a manager.' }}
+          <span class="mu">A manager approves check-ins and leave and edits attendance for the others in the same branch, and cannot see salaries.</span>
+          <button class="pri" (click)="setManager(!p.manager)">{{ p.manager ? 'Remove manager rights' : 'Make manager' }}</button></div>
+      }
       <h2>Leaving</h2>
       <div class="card"><label for="exit">Last working day</label><input id="exit" type="date" [max]="max" [(ngModel)]="exitDate">
         <button class="pri" (click)="deactivate(p.staff)">Mark as left</button></div>
@@ -101,6 +106,12 @@ export class StaffProfile {
     this.username = this.password = '';
     await this.load();
     this.api.toast('Login saved');
+  }
+
+  async setManager(manager: boolean) {
+    await this.api.call('PUT', `/api/staff/${this.id}/manager`, { manager });
+    await this.load();
+    this.api.toast(manager ? 'Manager rights given. They need to log in again.' : 'Manager rights removed');
   }
 
   async edit(value: Record<string, unknown>) {

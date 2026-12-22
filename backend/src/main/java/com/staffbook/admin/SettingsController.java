@@ -12,7 +12,7 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api")
 class SettingsController {
   record Rules(@Min(0) @Max(100_000) int lateFine, @Min(10) @Max(100_000) int radius,
-      @Min(1) @Max(3650) int selfieDays) {}
+      @Min(1) @Max(3650) int selfieDays, @Min(0) @Max(366) int leaveDays) {}
 
   record Shop(@DecimalMin("-90") @DecimalMax("90") double lat, @DecimalMin("-180") @DecimalMax("180") double lng) {}
 
@@ -32,8 +32,8 @@ class SettingsController {
   @PutMapping("/settings")
   void rules(@Valid @RequestBody Rules r) {
     var before = store.settings();
-    store.db.sql("UPDATE settings SET late_fine = ?, radius = ?, selfie_days = ? WHERE id = 1")
-        .params(r.lateFine(), r.radius(), r.selfieDays()).update();
+    store.db.sql("UPDATE settings SET late_fine = ?, radius = ?, selfie_days = ?, leave_days = ? WHERE id = 1")
+        .params(r.lateFine(), r.radius(), r.selfieDays(), r.leaveDays()).update();
     store.changed();
     audit.log("settings.changed", "rules", r + ", before " + before);
   }

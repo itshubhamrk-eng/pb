@@ -3,12 +3,13 @@ import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { Api, download, locate, today } from './api';
 import { ChangePassword } from './password';
+import { BranchSettings } from './branches';
 import { ScheduleSettings } from './schedule';
 
-interface Values { lateFine: number; radius: number; selfieDays: number; shopLat: number | null }
+interface Values { lateFine: number; radius: number; selfieDays: number; leaveDays: number; shopLat: number | null }
 
 @Component({
-  imports: [FormsModule, RouterLink, ScheduleSettings, ChangePassword],
+  imports: [FormsModule, RouterLink, ScheduleSettings, BranchSettings, ChangePassword],
   template: `
     <header><h1>Settings</h1><a class="btn small" routerLink="/home">Back</a></header>
     @if (values(); as v) {
@@ -16,12 +17,14 @@ interface Values { lateFine: number; radius: number; selfieDays: number; shopLat
         <label>Late fine per day (₹)</label><input name="lateFine" type="number" min="0" [ngModel]="v.lateFine" required>
         <label>Allowed check-in distance (metres)</label><input name="radius" type="number" min="10" [ngModel]="v.radius" required>
         <label>Delete check-in selfies after (days)</label><input name="selfieDays" type="number" min="1" max="3650" [ngModel]="v.selfieDays" required>
+        <label>Paid leave days per year</label><input name="leaveDays" type="number" min="0" max="366" [ngModel]="v.leaveDays" required>
         <button class="pri" [disabled]="f.invalid">Save</button>
       </form>
       <div class="card">Shop location: {{ v.shopLat === null ? 'not set' : 'set' }}<br>
         <span class="mu">Set it while standing in the shop. Without it, check-ins need approval.</span>
         <button class="pri" (click)="setShop()">Use my current location</button></div>
     }
+    <branch-settings />
     <schedule-settings />
     <h2>Records</h2>
     <a class="card btn" routerLink="/history">History of changes</a>

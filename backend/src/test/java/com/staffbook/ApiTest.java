@@ -61,7 +61,7 @@ class ApiTest {
   @BeforeEach
   void clean() {
     time(9, 30);
-    for (String t : new String[] {"users", "staff", "shift", "holiday", "audit_log"}) db.sql("DELETE FROM " + t).update();
+    for (String t : new String[] {"users", "staff", "branch", "shift", "holiday", "audit_log"}) db.sql("DELETE FROM " + t).update();
     db.sql("UPDATE settings SET late_fine = 50, radius = 100, shop_lat = NULL, shop_lng = NULL").update();
     redis.getConnectionFactory().getConnection().serverCommands().flushDb();
   }
@@ -93,6 +93,85 @@ class ApiTest {
       send("GET", "/api/session", null);
       return status;
     }
+  }
+
+  private static String find(String body, String pattern) {
+    var m = java.util.regex.Pattern.compile(pattern).matcher(body);
+    assertTrue(m.find(), pattern + " in " + body);
+    return m.group(1);
+  }
+
+  /** Adds an employee with a login named after them and returns their id. */
+  private String hire(Client owner, String name, String branch) throws Exception {
+    var added = owner.send("POST", "/api/staff",
+        "{\"details\":{\"name\":\"" + name + "\",\"job\":\"Helper\",\"branchId\":" + branch + "},\"pay\":{\"type\":\"monthly\",\"rate\":15000}}");
+    assertEquals(200, added.statusCode(), added.body());
+    String id = find(added.body(), "^\\{\"id\":(\\d+)");
+    assertEquals(200, owner.status("PUT", "/api/staff/" + id + "/login",
+        "{\"username\":\"" + name.toLowerCase() + "\",\"password\":\"" + PASSWORD + "\"}"));
+    return id;
+  }
+
+  @Test
+  void managersStayInsideTheirBranch() throws Exception {
+    var owner = new Client().open();
+    assertEquals(200, owner.login("/api/setup", "owner", PASSWORD));
+    assertEquals(200, owner.status("POST", "/api/branches", "{\"name\":\"North\"}"));
+    assertEquals(200, owner.status("POST", "/api/branches", "{\"name\":\"South\"}"));
+    assertEquals(400, owner.status("POST", "/api/branches", "{\"name\":\"north\"}"));
+    String branches = owner.send("GET", "/api/branches", null).body();
+    String north = find(branches, "\"id\":(\\d+),\"name\":\"North\""), south = find(branches, "\"id\":(\\d+),\"name\":\"South\"");
+    String meena = hire(owner, "Meena", north), ravi = hire(owner, "Ravi", north), sunil = hire(owner, "Sunil", south);
+    assertEquals(409, owner.status("DELETE", "/api/branches/" + north, null), "a branch with staff stays");
+
+    var manager = new Client().open();
+    assertEquals(200, manager.login("/api/login", "meena", PASSWORD));
+    assertEquals(403, manager.status("GET", "/api/attendance/" + TODAY, null), "not a manager yet");
+    assertEquals(200, owner.status("PUT", "/api/staff/" + meena + "/manager", "{\"manager\":true}"));
+    assertEquals(401, manager.status("GET", "/api/me", null), "the change applies from the next login");
+    assertEquals(200, manager.login("/api/login", "meena", PASSWORD));
+
+    String team = manager.send("GET", "/api/attendance/" + TODAY, null).body();
+    assertTrue(team.contains("Ravi") && !team.contains("Sunil") && !team.contains("Meena"), team);
+    for (String path : new String[] {"/api/home", "/api/payroll/2026-12", "/api/staff/" + ravi, "/api/settings", "/api/backup"})
+      assertEquals(403, manager.status("GET", path, null), path);
+    String present = "{\"status\":\"P\",\"otHours\":0}";
+    assertEquals(200, manager.status("PUT", "/api/attendance/" + TODAY + "/" + ravi, present));
+    assertEquals(403, manager.status("PUT", "/api/attendance/" + TODAY + "/" + sunil, present));
+    assertEquals(403, manager.status("PUT", "/api/attendance/" + TODAY + "/" + meena, present), "not their own");
+
+    var worker = new Client().open();
+    assertEquals(200, worker.login("/api/login", "ravi", PASSWORD));
+    assertEquals(403, worker.status("GET", "/api/approvals", null));
+    String leave = "{\"from\":\"2026-12-22\",\"to\":\"2026-12-23\",\"reason\":\"Family\"}";
+    assertEquals(400, worker.status("POST", "/api/me/leave", "{\"from\":\"2026-12-20\",\"to\":\"2026-12-23\",\"reason\":\"Late\"}"));
+    assertEquals(200, worker.status("POST", "/api/me/leave", leave));
+    assertEquals(409, worker.status("POST", "/api/me/leave", leave), "same dates twice");
+    var other = new Client().open();
+    assertEquals(200, other.login("/api/login", "sunil", PASSWORD));
+    assertEquals(200, other.status("POST", "/api/me/leave", leave));
+    assertEquals(200, manager.status("POST", "/api/me/leave", leave));
+
+    String waiting = manager.send("GET", "/api/approvals", null).body();
+    assertTrue(waiting.contains("Ravi") && !waiting.contains("Sunil") && !waiting.contains("Meena"), waiting);
+    String all = owner.send("GET", "/api/approvals", null).body();
+    String ravis = find(all, "\"id\":(\\d+),\"staffId\":" + ravi + ","), sunils = find(all, "\"id\":(\\d+),\"staffId\":" + sunil + ",");
+    String meenas = find(all, "\"id\":(\\d+),\"staffId\":" + meena + ",");
+    assertEquals(403, manager.status("POST", "/api/leave/" + sunils + "/approve", null));
+    assertEquals(403, manager.status("POST", "/api/leave/" + meenas + "/approve", null), "not their own");
+    assertEquals(200, manager.status("POST", "/api/leave/" + ravis + "/approve", null));
+    assertEquals(409, manager.status("POST", "/api/leave/" + ravis + "/reject", null));
+    assertTrue(owner.send("GET", "/api/attendance/2026-12-23", null).body().contains("\"status\":\"V\""));
+    String me = worker.send("GET", "/api/me", null).body();
+    assertTrue(me.contains("LEAVE_APPROVED") && me.contains("\"used\":2") && me.contains("\"status\":\"APPROVED\""), me);
+    assertEquals(200, owner.status("POST", "/api/leave/" + sunils + "/reject", null));
+    assertFalse(owner.send("GET", "/api/attendance/2026-12-22", null).body().contains("Sunil\",\"off\":null,\"selfie\":false,\"shift\":null,\"mark\":{\"status\":\"V\""));
+    assertEquals(200, manager.status("DELETE", "/api/me/leave/" + meenas, null));
+
+    assertEquals(200, owner.status("PUT", "/api/staff/" + meena + "/manager", "{\"manager\":false}"));
+    assertEquals(401, manager.status("GET", "/api/attendance/" + TODAY, null));
+    assertEquals(200, manager.login("/api/login", "meena", PASSWORD));
+    assertEquals(403, manager.status("GET", "/api/attendance/" + TODAY, null));
   }
 
   @Test
@@ -128,7 +207,7 @@ class ApiTest {
     assertEquals(403, staff.status("GET", "/api/attendance/" + TODAY + "/" + id + "/selfie", null));
     assertTrue(checked.body().contains("location not verified"), checked.body());
     assertEquals(409, staff.status("POST", "/api/me/checkin", "{}"));
-    assertTrue(owner.send("GET", "/api/home", null).body().contains("location not verified"));
+    assertTrue(owner.send("GET", "/api/approvals", null).body().contains("location not verified"));
     assertEquals(200, owner.status("POST", "/api/checkins/" + id + "/approve", null));
     assertTrue(owner.send("GET", "/api/home", null).body().contains("\"present\":1"), "cache must be dropped");
     assertTrue(owner.send("GET", "/api/home", null).body().contains("\"late\":1"), "09:30 is late for a 09:00 shift");

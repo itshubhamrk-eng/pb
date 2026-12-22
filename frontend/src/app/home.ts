@@ -2,15 +2,15 @@ import { Component, inject, signal } from '@angular/core';
 import { FormsModule, NgForm } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { Api, Staff, money } from './api';
+import { Approvals } from './approvals';
 import { EmployeeFields, details } from './details';
 
 interface Summary {
-  present: number; absent: number; late: number; toPay: number; advances: number;
-  pending: { id: number; name: string; note: string; date: string; selfie: boolean }[]; staff: Staff[];
+  present: number; absent: number; late: number; toPay: number; advances: number; staff: Staff[];
 }
 
 @Component({
-  imports: [FormsModule, RouterLink, EmployeeFields],
+  imports: [FormsModule, RouterLink, EmployeeFields, Approvals],
   host: { '(window:focus)': 'load()' },
   template: `
     <header><h1>Home</h1><a class="btn small" routerLink="/settings">Settings</a></header>
@@ -22,14 +22,7 @@ interface Summary {
       </div>
       <div class="card row"><span>Salary to pay this month</span><span>{{ money(d.toPay) }}</span></div>
       <div class="card row"><span>Advances outstanding</span><span>{{ money(d.advances) }}</span></div>
-      @if (d.pending.length) {
-        <h2>Check-ins to approve</h2>
-        @for (p of d.pending; track p.id) {
-          <div class="card row">@if (p.selfie) { <img [src]="'/api/attendance/' + p.date + '/' + p.id + '/selfie'" [alt]="'Selfie of ' + p.name" style="width:64px;height:64px;object-fit:cover;border-radius:8px"> }
-            <span style="flex:1">{{ p.name }}<br><span class="mu">{{ p.note }}</span></span>
-            <span><button class="small" (click)="decide(p.id, 'approve')">Approve</button> <button class="small" (click)="decide(p.id, 'reject')">Reject</button></span></div>
-        }
-      }
+      <approvals (changed)="load()" />
       <h2>Staff</h2>
       @for (s of d.staff; track s.id) {
         @if (s.active || showLeft) {
@@ -60,13 +53,8 @@ export class Home {
   async add(form: NgForm) {
     const { type, rate, ...rest } = form.value;
     await this.api.call('POST', '/api/staff', { details: details(rest), pay: { type, rate } });
-    form.resetForm({ type: 'monthly', shiftId: null });
+    form.resetForm({ type: 'monthly', shiftId: null, branchId: null });
     await this.load();
     this.api.toast('Staff added');
-  }
-
-  async decide(id: number, decision: string) {
-    await this.api.call('POST', `/api/checkins/${id}/${decision}`, {});
-    await this.load();
   }
 }

@@ -31,15 +31,9 @@ class HomeController {
     String cached = store.redis.opsForValue().get(Store.HOME_CACHE);
     if (cached != null && cached.startsWith("{\"date\":\"" + today)) return cached;
     var everyone = store.everyone();
-    var pending = new ArrayList<Map<String, Object>>();
     int present = 0, absent = 0, late = 0;
     for (var s : everyone) {
-      var mark = store.mark(s.id(), today);
-      LocalDate day = mark.get("pending") != null ? today : today.minusDays(1);
-      Object note = store.mark(s.id(), day).get("pending");
-      if (note != null) pending.add(Map.of("id", s.id(), "name", s.name(), "note", note, "date", day.toString(),
-          "selfie", store.hasSelfie(s.id(), day)));
-      String status = (String) mark.get("status");
+      String status = (String) store.mark(s.id(), today).get("status");
       if (status != null && "PLH".contains(status)) present++;
       if ("A".equals(status)) absent++;
       if ("L".equals(status)) late++;
@@ -51,7 +45,6 @@ class HomeController {
     out.put("late", late);
     out.put("toPay", payroll.month(YearMonth.from(today)).stream().filter(r -> !r.status().equals("PAID")).mapToInt(r -> r.slip().net()).sum());
     out.put("advances", everyone.stream().mapToInt(Store.Staff::advance).sum());
-    out.put("pending", pending);
     out.put("staff", everyone);
     String body = json.writeValueAsString(out);
     store.redis.opsForValue().set(Store.HOME_CACHE, body, Duration.ofMinutes(1));

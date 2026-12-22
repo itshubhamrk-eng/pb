@@ -20,6 +20,10 @@ Needs Java 21, Maven, Node, MySQL 8.4 and Redis (`MYSQL_HOME` if MySQL is not th
 - Check-in selfies are saved in `data/selfies/` and deleted after the number of days in Settings (default 90).
   Staff agree once to selfie, location and time being saved before their first check-in.
 - Staff screens in English or Hindi.
+- Branches, each with its own check-in location. A staff login can be made manager: it approves check-ins and leave
+  and edits attendance for the others in the same branch, and cannot open salaries, staff records or settings.
+- Leave: staff ask, the owner or their manager decides, approved working days become paid leave. Alerts in the app
+  tell staff about decisions and paid salaries. There is no SMS, WhatsApp or push message.
 - History of changes, under Settings.
 - Times follow `APP_ZONE` (default `Asia/Kolkata`).
 

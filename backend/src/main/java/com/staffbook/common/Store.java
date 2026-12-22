@@ -18,11 +18,15 @@ public class Store {
 
   public record Staff(long id, String name, String job, String type, int rate, int advance, int installment,
       String phone, String address, LocalDate joiningDate, LocalDate exitDate, String emergencyName,
-      String emergencyPhone, boolean active, Long shiftId) {}
+      String emergencyPhone, boolean active, Long shiftId, Long branchId) {}
+
+  public record Branch(long id, String name, Double lat, Double lng) {}
+
+  public record Place(double lat, double lng) {}
 
   public record Shift(long id, String name, String start, String end, int graceMinutes, Integer weeklyOff) {}
 
-  public record Settings(int lateFine, int radius, Double shopLat, Double shopLng, int selfieDays) {}
+  public record Settings(int lateFine, int radius, Double shopLat, Double shopLng, int selfieDays, int leaveDays) {}
 
   private final Clock clock;
   public final JdbcClient db;
@@ -42,7 +46,7 @@ public class Store {
           ORDER BY r.effective_month DESC LIMIT 1), rate) AS rate,
         advance_balance AS advance, installment, phone, address,
         joining_date AS joiningDate, exit_date AS exitDate, emergency_name AS emergencyName,
-        emergency_phone AS emergencyPhone, active, shift_id AS shiftId FROM staff""";
+        emergency_phone AS emergencyPhone, active, shift_id AS shiftId, branch_id AS branchId FROM staff""";
 
   private static final String SHIFT =
       "SELECT id, name, start_time AS start, end_time AS end, grace_minutes AS graceMinutes, weekly_off AS weeklyOff FROM shift";
@@ -85,7 +89,20 @@ public class Store {
   }
 
   public Settings settings() {
-    return db.sql("SELECT late_fine, radius, shop_lat, shop_lng, selfie_days FROM settings WHERE id = 1").query(Settings.class).single();
+    return db.sql("SELECT late_fine, radius, shop_lat, shop_lng, selfie_days, leave_days FROM settings WHERE id = 1").query(Settings.class).single();
+  }
+
+  public List<Branch> branches() {
+    return db.sql("SELECT id, name, lat, lng FROM branch ORDER BY name").query(Branch.class).list();
+  }
+
+  /** Where this person checks in: their branch if it has a location, otherwise the shop. Null when neither is set. */
+  public Place place(Staff s) {
+    var branch = db.sql("SELECT lat, lng FROM branch WHERE id = ? AND lat IS NOT NULL").param(s.branchId())
+        .query(Place.class).optional();
+    if (branch.isPresent()) return branch.get();
+    var shop = settings();
+    return shop.shopLat() == null ? null : new Place(shop.shopLat(), shop.shopLng());
   }
 
   /** True once the month is finalised or paid for this person; their records for it are then locked. */

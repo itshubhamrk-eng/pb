@@ -27,7 +27,9 @@ class EmployeeController {
 
   record Details(@NotBlank @Size(max = 40) String name, @NotBlank @Size(max = 30) String job,
       @Pattern(regexp = PHONE) String phone, @Size(max = 200) String address, LocalDate joiningDate,
-      @Size(max = 40) String emergencyName, @Pattern(regexp = PHONE) String emergencyPhone, Long shiftId) {}
+      @Size(max = 40) String emergencyName, @Pattern(regexp = PHONE) String emergencyPhone, Long shiftId, Long branchId) {}
+
+  record Manager(boolean manager) {}
 
   record Pay(@Pattern(regexp = "monthly|daily|hourly") @NotNull String type, @Min(1) @Max(10_000_000) int rate) {}
 
@@ -60,11 +62,12 @@ class EmployeeController {
 
   private void save(long id, Details d) {
     if (d.shiftId() != null && store.shifts().stream().noneMatch(s -> s.id() == d.shiftId())) throw bad("Unknown shift");
+    if (d.branchId() != null && store.branches().stream().noneMatch(b -> b.id() == d.branchId())) throw bad("Unknown branch");
     store.db.sql("""
         UPDATE staff SET name = ?, job = ?, phone = ?, address = ?, joining_date = ?, emergency_name = ?,
-          emergency_phone = ?, shift_id = ? WHERE id = ?""")
+          emergency_phone = ?, shift_id = ?, branch_id = ? WHERE id = ?""")
         .params(d.name().trim(), d.job().trim(), text(d.phone()), text(d.address()), d.joiningDate(),
-            text(d.emergencyName()), text(d.emergencyPhone()), d.shiftId(), id).update();
+            text(d.emergencyName()), text(d.emergencyPhone()), d.shiftId(), d.branchId(), id).update();
     store.changed();
   }
 
@@ -102,6 +105,7 @@ class EmployeeController {
         WHERE staff_id = ? ORDER BY effective_month DESC""").param(id).query().listOfRows());
     out.put("consentAt", store.db.sql("SELECT DATE_FORMAT(consent_at, '%Y-%m-%d') FROM staff WHERE id = ?").param(id)
         .query(String.class).optional().orElse(null));
+    out.put("manager", manager(id));
     out.put("username", store.db.sql("SELECT username FROM users WHERE staff_id = ?").param(id)
         .query(String.class).optional().orElse(null));
     return out;
@@ -178,6 +182,23 @@ class EmployeeController {
     audit.log("advance.given", staff.name(), a.amount() + ", recover " + a.installment() + " a month");
   }
 
+  private boolean manager(long id) {
+    return store.db.sql("SELECT manager FROM users WHERE staff_id = ?").param(id).query(Boolean.class).optional().orElse(false);
+  }
+
+  /**
+   * A manager approves check-ins and leave and edits attendance for the others in their branch, and sees no salaries.
+   * The change ends their open sessions, so it applies from their next login.
+   */
+  @PutMapping("/{id}/manager")
+  void manager(@PathVariable long id, @RequestBody Manager m) {
+    var staff = store.staff(id);
+    int changed = store.db.sql("UPDATE users SET manager = ?, stamp = ? WHERE staff_id = ?")
+        .params(m.manager(), ThreadLocalRandom.current().nextLong(), id).update();
+    if (changed == 0) throw bad("Give this person a login first");
+    audit.log(m.manager() ? "manager.set" : "manager.removed", staff.name(), "");
+  }
+
   /** Creates the staff login, or replaces the one this person already has. */
   @PutMapping("/{id}/login")
   @Transactional
@@ -188,9 +209,10 @@ class EmployeeController {
     int taken = store.db.sql("SELECT COUNT(*) FROM users WHERE username = ? AND (staff_id IS NULL OR staff_id <> ?)")
         .params(c.name(), id).query(Integer.class).single();
     if (taken > 0) throw bad("Username is taken");
+    boolean manager = manager(id);
     store.db.sql("DELETE FROM users WHERE staff_id = ?").param(id).update();
-    store.db.sql("INSERT INTO users (username, password_hash, role, staff_id, stamp) VALUES (?, ?, 'STAFF', ?, ?)")
-        .params(c.name(), encoder.encode(c.password()), id, ThreadLocalRandom.current().nextLong()).update();
+    store.db.sql("INSERT INTO users (username, password_hash, role, staff_id, stamp, manager) VALUES (?, ?, 'STAFF', ?, ?, ?)")
+        .params(c.name(), encoder.encode(c.password()), id, ThreadLocalRandom.current().nextLong(), manager).update();
     audit.log("login.set", staff.name(), "username " + c.name());
   }
 }

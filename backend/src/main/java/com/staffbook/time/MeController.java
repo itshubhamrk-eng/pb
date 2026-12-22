@@ -3,6 +3,7 @@ package com.staffbook.time;
 import static com.staffbook.common.Errors.conflict;
 
 import com.staffbook.common.Audit;
+import com.staffbook.common.Notices;
 import com.staffbook.common.Store;
 import com.staffbook.payroll.Payroll;
 import com.staffbook.payroll.PayrollService;
@@ -35,12 +36,16 @@ class MeController {
   private final Store store;
   private final AttendanceService attendance;
   private final SelfieStore selfies;
+  private final LeaveService leave;
+  private final Notices notices;
   private final PayrollService payroll;
   private final Audit audit;
   private final Clock clock;
 
-  MeController(Store store, AttendanceService attendance, SelfieStore selfies, PayrollService payroll, Audit audit,
-      Clock clock) {
+  MeController(Store store, AttendanceService attendance, SelfieStore selfies, LeaveService leave, Notices notices,
+      PayrollService payroll, Audit audit, Clock clock) {
+    this.leave = leave;
+    this.notices = notices;
     this.selfies = selfies;
     this.payroll = payroll;
     this.store = store;
@@ -86,6 +91,8 @@ class MeController {
     out.put("canCheckOut", open != null);
     out.put("consent", consented(staff.id()));
     out.put("selfieDays", store.settings().selfieDays());
+    out.put("leave", leave.summary(staff.id()));
+    out.put("notices", notices.latest(staff.id()));
     out.put("slips", store.db.sql("SELECT pay_month AS month, base, overtime, bonus, fine, deduction, advance, net FROM payslips WHERE staff_id = ? AND status = 'PAID' ORDER BY pay_month DESC")
         .param(staff.id()).query().listOfRows());
     return out;
@@ -111,9 +118,11 @@ class MeController {
     return payroll.payslipPdf(self(auth).id(), month, true);
   }
 
-  private Long away(Location here, Store.Settings shop) {
-    return here.lat() == null || here.lng() == null || shop.shopLat() == null ? null
-        : Payroll.distance(here.lat(), here.lng(), shop.shopLat(), shop.shopLng());
+  /** Metres from where this person is meant to check in, or null when either place is unknown. */
+  private Long away(Location here, Store.Staff staff) {
+    var place = store.place(staff);
+    return here.lat() == null || here.lng() == null || place == null ? null
+        : Payroll.distance(here.lat(), here.lng(), place.lat(), place.lng());
   }
 
   private void punch(long staffId, LocalDate date, String kind, Location here, Long away, String selfie) {
@@ -135,7 +144,7 @@ class MeController {
     String selfie = selfies.save(here.selfie());
     var shop = store.settings();
     String at = now();
-    Long away = away(here, shop);
+    Long away = away(here, staff);
     boolean near = away != null && away <= shop.radius();
     String note = near ? null : at + (away == null ? ", location not verified" : ", " + away + " m from shop");
     String status = near ? attendance.statusFor(staff, today, at, null) : null;
@@ -159,7 +168,7 @@ class MeController {
     if (store.isFinal(staff.id(), open.date())) throw conflict("Salary for this month is finalised");
     var mark = store.mark(staff.id(), open.date());
     String at = now();
-    Long away = away(here, store.settings());
+    Long away = away(here, staff);
     String status = (String) mark.get("status");
     // Only a status that came from checking in is recalculated; an owner's entry stays.
     if (mark.get("note") == null && ("P".equals(status) || "L".equals(status)))

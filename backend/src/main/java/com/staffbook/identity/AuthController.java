@@ -67,13 +67,14 @@ public class AuthController {
     return out;
   }
 
-  private Map<String, String> view(Authentication auth) {
+  private Map<String, Object> view(Authentication auth) {
     String role = auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_OWNER")) ? "owner" : "staff";
-    return Map.of("username", auth.getName(), "role", role);
+    boolean manager = auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_MANAGER"));
+    return Map.of("username", auth.getName(), "role", role, "manager", manager);
   }
 
   @PostMapping("/setup")
-  synchronized Map<String, String> setup(@RequestBody Credentials c, HttpServletRequest req, HttpServletResponse res) {
+  synchronized Map<String, Object> setup(@RequestBody Credentials c, HttpServletRequest req, HttpServletResponse res) {
     if (!needsSetup()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Owner account already exists");
     if (!Set.of("127.0.0.1", "0:0:0:0:0:0:0:1", "::1").contains(req.getRemoteAddr()) || req.getHeader("X-Forwarded-For") != null)
       throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Create the owner account on the server computer itself");
@@ -84,7 +85,7 @@ public class AuthController {
   }
 
   @PostMapping("/login")
-  Map<String, String> login(@RequestBody Credentials c, HttpServletRequest req, HttpServletResponse res) {
+  Map<String, Object> login(@RequestBody Credentials c, HttpServletRequest req, HttpServletResponse res) {
     String key = "login:fail:" + c.name();
     String count = redis.opsForValue().get(key);
     if (count != null && Integer.parseInt(count) >= 5)
@@ -124,7 +125,7 @@ public class AuthController {
     audit.log("password.changed", auth.getName(), "");
   }
 
-  private Map<String, String> start(String username, HttpServletRequest req, HttpServletResponse res) {
+  private Map<String, Object> start(String username, HttpServletRequest req, HttpServletResponse res) {
     var user = users.loadUserByUsername(username);
     var auth = UsernamePasswordAuthenticationToken.authenticated(username, null, user.getAuthorities());
     var context = SecurityContextHolder.createEmptyContext();

@@ -4,12 +4,15 @@ import static com.staffbook.common.Errors.bad;
 import static com.staffbook.common.Errors.conflict;
 
 import com.staffbook.common.Audit;
+import com.staffbook.common.Notices;
+import com.staffbook.common.Scope;
 import com.staffbook.common.Store;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.util.*;
+import org.springframework.security.core.Authentication;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
@@ -24,10 +27,15 @@ class AttendanceController {
   private final Store store;
   private final AttendanceService attendance;
   private final SelfieStore selfies;
+  private final Scope scope;
+  private final Notices notices;
   private final Audit audit;
   private final Clock clock;
 
-  AttendanceController(Store store, AttendanceService attendance, SelfieStore selfies, Audit audit, Clock clock) {
+  AttendanceController(Store store, AttendanceService attendance, SelfieStore selfies, Scope scope, Notices notices,
+      Audit audit, Clock clock) {
+    this.scope = scope;
+    this.notices = notices;
     this.selfies = selfies;
     this.store = store;
     this.attendance = attendance;
@@ -36,9 +44,9 @@ class AttendanceController {
   }
 
   @GetMapping("/attendance/{date}")
-  List<Map<String, Object>> list(@PathVariable LocalDate date) {
+  List<Map<String, Object>> list(Authentication auth, @PathVariable LocalDate date) {
     var rows = new ArrayList<Map<String, Object>>();
-    for (var s : store.everyone()) {
+    for (var s : scope.visible(auth, store.everyone())) {
       var mark = store.mark(s.id(), date);
       if (!s.active() && mark.isEmpty()) continue;
       var row = new LinkedHashMap<String, Object>();
@@ -56,7 +64,8 @@ class AttendanceController {
 
   /** The latest check-in photo for that person and day. */
   @GetMapping(value = "/attendance/{date}/{id}/selfie", produces = "image/jpeg")
-  byte[] selfie(@PathVariable LocalDate date, @PathVariable long id) {
+  byte[] selfie(Authentication auth, @PathVariable LocalDate date, @PathVariable long id) {
+    scope.staff(auth, id);
     return selfies.read(store.db.sql("""
         SELECT selfie FROM punch WHERE staff_id = ? AND work_date = ? AND selfie IS NOT NULL ORDER BY id DESC LIMIT 1""")
         .params(id, date).query(String.class).optional().orElse(null));
@@ -70,8 +79,8 @@ class AttendanceController {
   /** The owner's entry wins over check-ins. Changing something already recorded needs a reason. */
   @PutMapping("/attendance/{date}/{id}")
   @Transactional
-  void mark(@PathVariable LocalDate date, @PathVariable long id, @Valid @RequestBody Mark m) {
-    var staff = store.staff(id);
+  void mark(Authentication auth, @PathVariable LocalDate date, @PathVariable long id, @Valid @RequestBody Mark m) {
+    var staff = scope.staff(auth, id);
     editable(id, date);
     var before = store.mark(id, date);
     boolean correction = changes(before.get("status"), m.status()) || changes(before.get("checkIn"), m.checkIn())
@@ -97,10 +106,10 @@ class AttendanceController {
   /** Skips people on a day off and months already finalised. */
   @PostMapping("/attendance/{date}/all-present")
   @Transactional
-  void allPresent(@PathVariable LocalDate date) {
+  void allPresent(Authentication auth, @PathVariable LocalDate date) {
     if (date.isAfter(LocalDate.now(clock))) throw bad("That date is in the future");
     int marked = 0;
-    for (var s : store.activeStaff()) {
+    for (var s : scope.visible(auth, store.activeStaff())) {
       if (store.isFinal(s.id(), date) || store.dayOff(s, date) != null || store.mark(s.id(), date).get("status") != null) continue;
       store.db.sql("""
           INSERT INTO attendance (staff_id, work_date, status) VALUES (?, ?, 'P')
@@ -114,9 +123,9 @@ class AttendanceController {
 
   @PostMapping("/checkins/{id}/{decision}")
   @Transactional
-  void decide(@PathVariable long id, @PathVariable String decision) {
+  void decide(Authentication auth, @PathVariable long id, @PathVariable String decision) {
     LocalDate today = LocalDate.now(clock);
-    var staff = store.staff(id);
+    var staff = scope.staff(auth, id);
     // A night shift can still be waiting from yesterday.
     LocalDate date = store.mark(id, today).get("pending") == null ? today.minusDays(1) : today;
     editable(id, date);
@@ -134,6 +143,7 @@ class AttendanceController {
     } else {
       throw bad("Unknown decision");
     }
+    notices.send(id, decision.equals("approve") ? "CHECKIN_APPROVED" : "CHECKIN_REJECTED", date.toString());
     store.changed();
     audit.log("checkin." + decision, staff.name(), date + " " + mark.get("pending"));
   }

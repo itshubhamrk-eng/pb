@@ -3,11 +3,12 @@ import { Injectable, inject, signal } from '@angular/core';
 import { Router } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 
-export interface User { username: string; role: 'owner' | 'staff' }
+export interface User { username: string; role: 'owner' | 'staff'; manager: boolean }
+export interface Branch { id: number; name: string; lat: number | null }
 export type PayType = 'monthly' | 'daily' | 'hourly';
 export interface Staff { id: number; name: string; job: string; type: PayType; rate: number; advance: number; installment: number;
   phone: string; address: string; joiningDate: string | null; exitDate: string | null;
-  emergencyName: string; emergencyPhone: string; active: boolean; shiftId: number | null }
+  emergencyName: string; emergencyPhone: string; active: boolean; shiftId: number | null; branchId: number | null }
 export interface Shift { id: number; name: string; start: string; end: string; graceMinutes: number; weeklyOff: number | null }
 export interface Days { present: number; late: number; half: number; absent: number; leave: number; otHours: number }
 export interface Slip { base: number; overtime: number; bonus: number; fine: number; deduction: number; advance: number; net: number; days: Days; workedMinutes: number }

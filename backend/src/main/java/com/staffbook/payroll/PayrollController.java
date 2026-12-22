@@ -4,6 +4,7 @@ import static com.staffbook.common.Errors.bad;
 import static com.staffbook.common.Errors.conflict;
 
 import com.staffbook.common.Audit;
+import com.staffbook.common.Notices;
 import com.staffbook.common.Store;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
@@ -25,9 +26,11 @@ class PayrollController {
   private final PayrollService payroll;
   private final Store store;
   private final Audit audit;
+  private final Notices notices;
   private final Clock clock;
 
-  PayrollController(PayrollService payroll, Store store, Audit audit, Clock clock) {
+  PayrollController(PayrollService payroll, Store store, Audit audit, Notices notices, Clock clock) {
+    this.notices = notices;
     this.payroll = payroll;
     this.store = store;
     this.audit = audit;
@@ -121,9 +124,12 @@ class PayrollController {
   @Transactional
   void pay(@PathVariable YearMonth month) {
     lockAll();
+    var people = store.db.sql("SELECT staff_id FROM payslips WHERE pay_month = ? AND status = 'FINALISED'")
+        .param(month.toString()).query(Long.class).list();
     int paid = store.db.sql("UPDATE payslips SET status = 'PAID', paid_on = ? WHERE pay_month = ? AND status = 'FINALISED'")
         .params(LocalDate.now(clock), month.toString()).update();
     if (paid == 0) throw conflict("Finalise the month first");
+    for (long id : people) notices.send(id, "SALARY_PAID", month.toString());
     store.changed();
     audit.log("salary.paid", month.toString(), paid + " payslips");
   }
