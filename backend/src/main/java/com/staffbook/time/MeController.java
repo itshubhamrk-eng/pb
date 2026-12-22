@@ -5,15 +5,18 @@ import static com.staffbook.common.Errors.conflict;
 import com.staffbook.common.Audit;
 import com.staffbook.common.Store;
 import com.staffbook.payroll.Payroll;
+import com.staffbook.payroll.PayrollService;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
@@ -30,10 +33,12 @@ class MeController {
 
   private final Store store;
   private final AttendanceService attendance;
+  private final PayrollService payroll;
   private final Audit audit;
   private final Clock clock;
 
-  MeController(Store store, AttendanceService attendance, Audit audit, Clock clock) {
+  MeController(Store store, AttendanceService attendance, PayrollService payroll, Audit audit, Clock clock) {
+    this.payroll = payroll;
     this.store = store;
     this.attendance = attendance;
     this.audit = audit;
@@ -75,9 +80,14 @@ class MeController {
     out.put("off", store.dayOff(staff, date));
     out.put("today", store.mark(staff.id(), date));
     out.put("canCheckOut", open != null);
-    out.put("slips", store.db.sql("SELECT pay_month AS month, base, overtime, bonus, fine, deduction, advance, net FROM payslips WHERE staff_id = ? ORDER BY pay_month DESC")
+    out.put("slips", store.db.sql("SELECT pay_month AS month, base, overtime, bonus, fine, deduction, advance, net FROM payslips WHERE staff_id = ? AND status = 'PAID' ORDER BY pay_month DESC")
         .param(staff.id()).query().listOfRows());
     return out;
+  }
+
+  @GetMapping("/payslips/{month}")
+  ResponseEntity<byte[]> payslip(Authentication auth, @PathVariable YearMonth month) {
+    return payroll.payslipPdf(self(auth).id(), month, true);
   }
 
   private Long away(Location here, Store.Settings shop) {
@@ -97,7 +107,7 @@ class MeController {
     var staff = self(auth);
     LocalDate today = LocalDate.now(clock);
     var mark = store.mark(staff.id(), today);
-    if (mark.get("status") != null || mark.get("pending") != null || store.isPaid(staff.id(), today))
+    if (mark.get("status") != null || mark.get("pending") != null || store.isFinal(staff.id(), today))
       throw conflict("Attendance for today is already recorded");
     var shop = store.settings();
     String at = now();
@@ -122,7 +132,7 @@ class MeController {
     var staff = self(auth);
     var open = open(staff.id());
     if (open == null) throw conflict("You are not checked in");
-    if (store.isPaid(staff.id(), open.date())) throw conflict("Salary already paid for this month");
+    if (store.isFinal(staff.id(), open.date())) throw conflict("Salary for this month is finalised");
     var mark = store.mark(staff.id(), open.date());
     String at = now();
     Long away = away(here, store.settings());

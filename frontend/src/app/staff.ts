@@ -1,10 +1,10 @@
 import { Component, inject, signal } from '@angular/core';
 import { FormsModule, NgForm } from '@angular/forms';
 import { ActivatedRoute, RouterLink } from '@angular/router';
-import { Api, Slip, Staff, money, today } from './api';
+import { Api, PayType, Slip, Staff, money, today } from './api';
 import { EmployeeFields, details } from './details';
 
-interface Pay { type: 'monthly' | 'daily'; rate: number }
+interface Pay { type: PayType; rate: number }
 interface Revision extends Pay { id: number; month: string; reason: string }
 interface Profile { staff: Staff; net: Slip; username: string | null; starting: Pay; revisions: Revision[] }
 
@@ -34,8 +34,8 @@ interface Profile { staff: Staff; net: Slip; username: string | null; starting: 
       @if (p.staff.active) {
       <form class="card" #c="ngForm" (ngSubmit)="revise(c)">
         <label>From month</label><input name="month" type="month" [ngModel]="thisMonth" required>
-        <label>Salary type</label><select name="type" [ngModel]="p.staff.type"><option value="monthly">Monthly</option><option value="daily">Daily</option></select>
-        <label>New salary or daily wage (₹)</label><input name="rate" type="number" min="1" ngModel required>
+        <label>Salary type</label><select name="type" [ngModel]="p.staff.type"><option value="monthly">Monthly</option><option value="daily">Daily</option><option value="hourly">Hourly</option></select>
+        <label>New salary, daily wage or hourly rate (₹)</label><input name="rate" type="number" min="1" ngModel required>
         <label>Reason</label><input name="reason" ngModel required maxlength="200">
         <button class="pri" [disabled]="c.invalid">Change salary</button>
       </form>

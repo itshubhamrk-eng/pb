@@ -40,8 +40,8 @@ interface Summary {
       <h2>Add staff</h2>
       <form class="card" #f="ngForm" (ngSubmit)="add(f)">
         <employee-fields />
-        <label>Salary type</label><select name="type" ngModel="monthly"><option value="monthly">Monthly</option><option value="daily">Daily</option></select>
-        <label>Salary or daily wage (₹)</label><input name="rate" type="number" min="1" ngModel required>
+        <label>Salary type</label><select name="type" ngModel="monthly"><option value="monthly">Monthly</option><option value="daily">Daily</option><option value="hourly">Hourly</option></select>
+        <label>Salary, daily wage or hourly rate (₹)</label><input name="rate" type="number" min="1" ngModel required>
         <button class="pri" [disabled]="f.invalid">Add staff</button>
       </form>
     }`,

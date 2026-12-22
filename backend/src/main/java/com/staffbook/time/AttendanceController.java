@@ -53,7 +53,7 @@ class AttendanceController {
 
   private void editable(long staffId, LocalDate date) {
     if (date.isAfter(LocalDate.now(clock))) throw bad("That date is in the future");
-    if (store.isPaid(staffId, date)) throw conflict("Salary already paid for this month");
+    if (store.isFinal(staffId, date)) throw conflict("Salary for this month is finalised");
   }
 
   /** The owner's entry wins over check-ins. Changing something already recorded needs a reason. */
@@ -83,14 +83,14 @@ class AttendanceController {
     return before != null && !before.equals(after);
   }
 
-  /** Skips people on a day off and months already paid. */
+  /** Skips people on a day off and months already finalised. */
   @PostMapping("/attendance/{date}/all-present")
   @Transactional
   void allPresent(@PathVariable LocalDate date) {
     if (date.isAfter(LocalDate.now(clock))) throw bad("That date is in the future");
     int marked = 0;
     for (var s : store.activeStaff()) {
-      if (store.isPaid(s.id(), date) || store.dayOff(s, date) != null || store.mark(s.id(), date).get("status") != null) continue;
+      if (store.isFinal(s.id(), date) || store.dayOff(s, date) != null || store.mark(s.id(), date).get("status") != null) continue;
       store.db.sql("""
           INSERT INTO attendance (staff_id, work_date, status) VALUES (?, ?, 'P')
           ON DUPLICATE KEY UPDATE status = 'P', pending_note = NULL""")

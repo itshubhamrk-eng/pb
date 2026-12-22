@@ -28,7 +28,7 @@ class EmployeeController {
       @Pattern(regexp = PHONE) String phone, @Size(max = 200) String address, LocalDate joiningDate,
       @Size(max = 40) String emergencyName, @Pattern(regexp = PHONE) String emergencyPhone, Long shiftId) {}
 
-  record Pay(@Pattern(regexp = "monthly|daily") @NotNull String type, @Min(1) @Max(10_000_000) int rate) {}
+  record Pay(@Pattern(regexp = "monthly|daily|hourly") @NotNull String type, @Min(1) @Max(10_000_000) int rate) {}
 
   record NewStaff(@Valid @NotNull Details details, @Valid @NotNull Pay pay) {}
 
@@ -36,7 +36,7 @@ class EmployeeController {
 
   record Exit(LocalDate exitDate) {}
 
-  record Revision(@NotNull YearMonth month, @Pattern(regexp = "monthly|daily") @NotNull String type,
+  record Revision(@NotNull YearMonth month, @Pattern(regexp = "monthly|daily|hourly") @NotNull String type,
       @Min(1) @Max(10_000_000) int rate, @NotBlank @Size(max = 200) String reason) {}
 
   private final Store store;
@@ -104,12 +104,12 @@ class EmployeeController {
     return out;
   }
 
-  /** A paid month is never re-priced, so a change must start after the last one. */
+  /** A finalised month is never re-priced, so a change must start after the last one. */
   private void notPaidFrom(long id, String month) {
     store.lock(id);
     var last = store.db.sql("SELECT MAX(pay_month) FROM payslips WHERE staff_id = ?").param(id).query(String.class).optional();
     if (last.isPresent() && month.compareTo(last.get()) <= 0)
-      throw conflict("Salary is already paid up to " + last.get() + ". Start the change after that month.");
+      throw conflict("Salary is already finalised up to " + last.get() + ". Start the change after that month.");
   }
 
   /** The new salary applies from the 1st of the chosen month. Saving the same month again replaces it. */

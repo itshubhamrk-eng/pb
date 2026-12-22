@@ -150,9 +150,27 @@ class ApiTest {
     assertEquals(403, staff.status("POST", adjust, "{}"));
     // 600 + 50 bonus - 20 deduction - 100 advance
     assertTrue(owner.send("GET", "/api/payroll/" + month, null).body().contains("\"net\":530"));
-    assertEquals(200, owner.status("POST", "/api/payroll/" + month + "/pay", null));
-    assertEquals(200, owner.status("POST", "/api/payroll/" + month + "/pay", null));
+    String run = "/api/payroll/" + month;
+    assertEquals(409, owner.status("POST", run + "/pay", null), "nothing finalised yet");
+    assertEquals(409, owner.status("GET", run + "/payslips/" + id, null), "a draft has no payslip");
+    assertEquals(200, owner.status("POST", run + "/finalise", null));
+    assertEquals(200, owner.status("POST", run + "/finalise", null));
     assertTrue(owner.send("GET", "/api/staff/" + id, null).body().contains("\"advance\":100"), "recovered once only");
+    assertFalse(staff.send("GET", "/api/me", null).body().contains("\"bonus\":50"), "staff see paid payslips only");
+    assertEquals(409, staff.status("GET", "/api/me/payslips/" + month, null));
+    assertEquals(200, owner.status("POST", run + "/reopen", null));
+    assertTrue(owner.send("GET", "/api/staff/" + id, null).body().contains("\"advance\":200"), "reopening returns the recovery");
+    assertTrue(owner.send("GET", run, null).body().contains("\"status\":\"DRAFT\""));
+    assertEquals(200, owner.status("POST", run + "/finalise", null));
+    assertTrue(owner.send("GET", run + "/payslips/" + id, null).body().startsWith("%PDF-1.4"));
+    assertEquals(200, owner.status("POST", run + "/pay", null));
+    assertEquals(409, owner.status("POST", run + "/pay", null));
+    assertEquals(409, owner.status("POST", run + "/reopen", null), "paid stays locked");
+    assertTrue(owner.send("GET", run, null).body().contains("\"paidOn\":\"" + TODAY + "\""));
+    assertTrue(staff.send("GET", "/api/me/payslips/" + month, null).body().contains("Net pay"));
+    assertEquals(200, owner.status("POST", "/api/staff",
+        "{\"details\":{\"name\":\"Hema\",\"job\":\"Packer\"},\"pay\":{\"type\":\"hourly\",\"rate\":100}}"));
+    assertTrue(owner.send("GET", "/api/staff/" + id, null).body().contains("\"advance\":100"));
     assertEquals(409, owner.status("POST", adjust, "{\"staffId\":" + id + ",\"kind\":\"BONUS\",\"amount\":50,\"reason\":\"late\"}"));
     assertEquals(409, owner.status("POST", payUrl, "{\"month\":\"" + month + "\",\"type\":\"daily\",\"rate\":700,\"reason\":\"x\"}"));
     assertTrue(staff.send("GET", "/api/me", null).body().contains("\"bonus\":50"));

@@ -88,7 +88,8 @@ public class Store {
     return db.sql("SELECT late_fine, radius, shop_lat, shop_lng FROM settings WHERE id = 1").query(Settings.class).single();
   }
 
-  public boolean isPaid(long staffId, LocalDate date) {
+  /** True once the month is finalised or paid for this person; their records for it are then locked. */
+  public boolean isFinal(long staffId, LocalDate date) {
     return db.sql("SELECT COUNT(*) FROM payslips WHERE staff_id = ? AND pay_month = ?")
         .params(staffId, YearMonth.from(date).toString()).query(Integer.class).single() > 0;
   }

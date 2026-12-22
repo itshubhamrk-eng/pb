@@ -27,6 +27,7 @@ interface Me {
       <h2>My payslips</h2>
       @for (p of m.slips; track p.month) {
         <div class="card"><div class="row"><span>{{ p.month }}</span><b>{{ money(p.net) }}</b></div>
+          <button class="small" (click)="api.file('/api/me/payslips/' + p.month, 'payslip-' + p.month + '.pdf')">Download PDF</button>
           <div class="mu">Base {{ money(p.base) }} · OT {{ money(p.overtime) }} · Bonus {{ money(p.bonus) }} · Fine −{{ money(p.fine) }} · Deduction −{{ money(p.deduction) }} · Advance −{{ money(p.advance) }}</div></div>
       }
       @empty { <div class="card mu">No payslips yet.</div> }

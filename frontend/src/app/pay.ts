@@ -1,7 +1,7 @@
 import { Component, computed, inject, signal } from '@angular/core';
 import { FormsModule, NgForm } from '@angular/forms';
 import { ActivatedRoute } from '@angular/router';
-import { Adjustment, Api, PayRow, download, money, today } from './api';
+import { Adjustment, Api, PayRow, download, hours, money, today } from './api';
 
 @Component({
   imports: [FormsModule],
@@ -14,12 +14,12 @@ import { Adjustment, Api, PayRow, download, money, today } from './api';
           <div class="row"><span>{{ r.name }}</span><span>{{ r.slip.days.present + r.slip.days.late + r.slip.days.half }} days worked</span></div>
           <div class="mu">Late {{ r.slip.days.late }} · Half {{ r.slip.days.half }} · Absent {{ r.slip.days.absent }} · OT {{ r.slip.days.otHours }}h · Advance due {{ money(r.advanceDue) }}</div>
         } @else {
-          <div class="row"><span><b>{{ r.name }}</b> <span [class]="r.paid ? 'ok' : 'wa'">{{ r.paid ? 'Paid' : 'Draft' }}</span></span><b>{{ money(r.slip.net) }}</b></div>
-          <div class="mu">Base {{ money(r.slip.base) }} · OT {{ money(r.slip.overtime) }} · Bonus {{ money(r.slip.bonus) }} · Fine −{{ money(r.slip.fine) }} · Deduction −{{ money(r.slip.deduction) }} · Advance −{{ money(r.slip.advance) }}<br>
+          <div class="row"><span><b>{{ r.name }}</b> <span [class]="r.status === 'PAID' ? 'ok' : 'wa'">{{ label[r.status] }}{{ r.paidOn ? ' on ' + r.paidOn : '' }}</span></span><b>{{ money(r.slip.net) }}</b></div>
+          <div class="mu">{{ money(r.rate) }} {{ r.type }}@if (r.type === 'hourly') { · {{ hours(r.slip.workedMinutes) }} worked }<br>Base {{ money(r.slip.base) }} · OT {{ money(r.slip.overtime) }} · Bonus {{ money(r.slip.bonus) }} · Fine −{{ money(r.slip.fine) }} · Deduction −{{ money(r.slip.deduction) }} · Advance −{{ money(r.slip.advance) }}<br>
             P {{ r.slip.days.present }} · L {{ r.slip.days.late }} · H {{ r.slip.days.half }} · A {{ r.slip.days.absent }} · Leave {{ r.slip.days.leave }}</div>
           @for (a of r.adjustments; track a.id) {
             <div class="row mu"><span>{{ a.kind === 'BONUS' ? 'Bonus' : 'Deduction' }} {{ money(a.amount) }}: {{ a.reason }}</span>
-              @if (!r.paid) { <button class="small" (click)="removeEntry(a)">Remove</button> }</div>
+              @if (r.status === 'DRAFT') { <button class="small" (click)="removeEntry(a)">Remove</button> }</div>
           }
           @if (adding === r.id) {
             <form #f="ngForm" (ngSubmit)="addEntry(r, f)">
@@ -29,8 +29,9 @@ import { Adjustment, Api, PayRow, download, money, today } from './api';
               <button class="pri" [disabled]="f.invalid">Save entry</button>
             </form>
           }
-          @if (!r.paid) { <button class="small" (click)="adding = adding === r.id ? 0 : r.id">{{ adding === r.id ? 'Close' : 'Add bonus or deduction' }}</button> }
+          @if (r.status === 'DRAFT') { <button class="small" (click)="adding = adding === r.id ? 0 : r.id">{{ adding === r.id ? 'Close' : 'Add bonus or deduction' }}</button> }
           <button class="small" (click)="copy(r)">Copy payslip</button>
+          @if (r.status !== 'DRAFT') { <button class="small" (click)="api.file('/api/payroll/' + month + '/payslips/' + r.id, 'payslip-' + r.name + '-' + month + '.pdf')">Payslip PDF</button> }
         }
       </div>
     } @empty { <div class="card mu">Add staff from Home first.</div> }
@@ -38,18 +39,23 @@ import { Adjustment, Api, PayRow, download, money, today } from './api';
       <button class="pri" (click)="csv()">Download CSV</button>
     } @else {
       <div class="card row"><span>Month total</span><span>{{ money(total()) }}</span></div>
-      @if (unpaid().length && month <= max) { <button class="pri" (click)="payAll()">Mark all as paid</button> }
+      @if (count('DRAFT') && month <= max) { <button class="pri" (click)="finalise()">Finalise salaries</button> }
+      @if (count('FINALISED')) {
+        <button class="pri" (click)="payAll()">Mark finalised as paid</button>
+        <button (click)="reopen()" style="width:100%;margin-top:6px">Reopen to make changes</button>
+      }
     }`,
 })
 export class Pay {
-  private api = inject(Api);
+  api = inject(Api);
+  label = { DRAFT: 'Draft', FINALISED: 'Finalised', PAID: 'Paid' };
+  hours = hours;
   report = !!inject(ActivatedRoute).snapshot.data['report'];
   money = money;
   max = today().slice(0, 7);
   adding = 0;
   month = this.max;
   rows = signal<PayRow[]>([]);
-  unpaid = computed(() => this.rows().filter((r) => !r.paid));
   total = computed(() => this.rows().reduce((t, r) => t + r.slip.net, 0));
 
   constructor() { this.load(); }
@@ -75,12 +81,31 @@ export class Pay {
     await this.load();
   }
 
-  async payAll() {
-    const sum = this.unpaid().reduce((t, r) => t + r.slip.net, 0);
-    if (!confirm(`Mark ${this.unpaid().length} salaries (${money(sum)}) as paid for ${this.month}? This locks them and reduces advance balances. No money is sent.`)) return;
-    await this.api.call('POST', `/api/payroll/${this.month}/pay`, {});
+  count(status: PayRow['status']) { return this.rows().filter((r) => r.status === status).length; }
+
+  private sum(status: PayRow['status']) {
+    return money(this.rows().filter((r) => r.status === status).reduce((t, r) => t + r.slip.net, 0));
+  }
+
+  private async step(step: string, done: string) {
+    await this.api.call('POST', `/api/payroll/${this.month}/${step}`, {});
     await this.load();
-    this.api.toast('Salaries marked as paid');
+    this.api.toast(done);
+  }
+
+  async finalise() {
+    if (!confirm(`Finalise ${this.count('DRAFT')} salaries (${this.sum('DRAFT')}) for ${this.month}? Figures and attendance are frozen and advance balances reduced. You can reopen until they are marked paid.`)) return;
+    await this.step('finalise', 'Salaries finalised');
+  }
+
+  async reopen() {
+    if (!confirm(`Reopen ${this.count('FINALISED')} finalised salaries for ${this.month}? They go back to draft.`)) return;
+    await this.step('reopen', 'Salaries reopened');
+  }
+
+  async payAll() {
+    if (!confirm(`Mark ${this.count('FINALISED')} salaries (${this.sum('FINALISED')}) as paid for ${this.month}? This cannot be undone. No money is sent.`)) return;
+    await this.step('pay', 'Salaries marked as paid');
   }
 
   async copy(r: PayRow) {
@@ -92,10 +117,10 @@ export class Pay {
   csv() {
     // A leading quote stops spreadsheet programs running a name as a formula.
     const cell = (v: unknown) => `"${String(v).replace(/^[=+\-@]/, "'$&").replace(/"/g, '""')}"`;
-    const rows: unknown[][] = [['Name', 'Present', 'Late', 'Half', 'Absent', 'Leave', 'OT hours', 'Bonus', 'Deduction', 'Net pay']];
+    const rows: unknown[][] = [['Name', 'Present', 'Late', 'Half', 'Absent', 'Leave', 'OT hours', 'Bonus', 'Deduction', 'Net pay', 'Status']];
     for (const r of this.rows()) {
       const d = r.slip.days;
-      rows.push([r.name, d.present, d.late, d.half, d.absent, d.leave, d.otHours, r.slip.bonus, r.slip.deduction, r.slip.net]);
+      rows.push([r.name, d.present, d.late, d.half, d.absent, d.leave, d.otHours, r.slip.bonus, r.slip.deduction, r.slip.net, this.label[r.status]]);
     }
     download(`staffbook-${this.month}.csv`, rows.map((r) => r.map(cell).join(',')).join('\n'), 'text/csv');
   }

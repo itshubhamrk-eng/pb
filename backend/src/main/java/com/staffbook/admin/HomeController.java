@@ -47,7 +47,7 @@ class HomeController {
     out.put("present", present);
     out.put("absent", absent);
     out.put("late", late);
-    out.put("toPay", payroll.month(YearMonth.from(today)).stream().filter(r -> !r.paid()).mapToInt(r -> r.slip().net()).sum());
+    out.put("toPay", payroll.month(YearMonth.from(today)).stream().filter(r -> !r.status().equals("PAID")).mapToInt(r -> r.slip().net()).sum());
     out.put("advances", everyone.stream().mapToInt(Store.Staff::advance).sum());
     out.put("pending", pending);
     out.put("staff", everyone);

@@ -54,4 +54,12 @@ class PayrollTest {
     assertEquals(0, capped.advance());
     assertEquals(0, capped.net());
   }
+
+  @Test
+  void hourlyPaysForRecordedTimeOnly() {
+    var s = Payroll.slip("hourly", 100, 0, 0, 50, new Payroll.Days(3, 1, 0, 2, 0, 5), 30, 0, 0, 450);
+    assertEquals(750, s.base());
+    assertEquals(0, s.overtime());
+    assertEquals(700, s.net());
+  }
 }
