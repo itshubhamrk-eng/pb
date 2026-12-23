@@ -11,6 +11,11 @@ import { T, lang, toggleLang } from './i18n';
     .lang{align-self:flex-end;margin-bottom:auto}
     .brand{text-align:center;margin:24px 0 20px}
     .brand svg{width:84px;height:84px;border-radius:24px;box-shadow:0 0 0 8px rgb(124 58 237 / .14),0 18px 44px rgb(190 40 160 / .45)}
+    @keyframes float{50%{transform:translateY(-8px)}}
+    @keyframes draw{to{stroke-dashoffset:0}}
+    @keyframes land{from{opacity:0;transform:scale(.4) rotate(-20deg)}to{opacity:1;transform:none}}
+    .brand svg{animation:land .6s cubic-bezier(.2,.9,.3,1.3) both,float 4s ease-in-out .6s infinite}
+    .brand path{stroke-dasharray:48;stroke-dashoffset:48;animation:draw .5s ease-out .45s forwards}
     .brand h1{font-size:36px;letter-spacing:-1px;margin:18px 0 4px}
     .brand p{margin:0;color:var(--mu);font-size:16px}
     form{padding:22px 18px 20px;border-radius:22px;box-shadow:0 18px 50px rgb(49 36 130 / .22)}

@@ -236,6 +236,9 @@ class ApiTest {
     assertEquals(200, owner.status("POST", "/api/checkins/" + id + "/approve", null));
     assertTrue(owner.send("GET", "/api/home", null).body().contains("\"present\":1"), "cache must be dropped");
     assertTrue(owner.send("GET", "/api/home", null).body().contains("\"late\":1"), "09:30 is late for a 09:00 shift");
+    String live = owner.send("GET", "/api/home", null).body();
+    assertTrue(live.contains("\"since\":\"09:30\""), "checked in and not out yet: " + live);
+    assertTrue(live.contains("{\"date\":\"" + TODAY + "\",\"present\":1}") || live.contains("{\"present\":1,\"date\":\"" + TODAY + "\"}"), live);
     time(11, 0);
     var out = staff.send("POST", "/api/me/checkout", "{}");
     assertEquals(200, out.statusCode(), out.body());

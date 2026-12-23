@@ -14,7 +14,7 @@ import { Adjustment, Api, PayRow, download, hours, money, today } from './api';
           <div class="row"><span>{{ r.name }}</span><span>{{ r.slip.days.present + r.slip.days.late + r.slip.days.half }} days worked</span></div>
           <div class="mu">Late {{ r.slip.days.late }} · Half {{ r.slip.days.half }} · Absent {{ r.slip.days.absent }} · OT {{ r.slip.days.otHours }}h · Advance due {{ money(r.advanceDue) }}</div>
         } @else {
-          <div class="row"><span><b>{{ r.name }}</b> <span [class]="r.status === 'PAID' ? 'ok' : 'wa'">{{ label[r.status] }}{{ r.paidOn ? ' on ' + r.paidOn : '' }}</span></span><b>{{ money(r.slip.net) }}</b></div>
+          <div class="row"><span><b>{{ r.name }}</b>&ngsp;<span [class]="r.status === 'PAID' ? 'ok' : 'wa'">{{ label[r.status] }}{{ r.paidOn ? ' on ' + r.paidOn : '' }}</span></span><b>{{ money(r.slip.net) }}</b></div>
           <div class="mu">{{ money(r.rate) }} {{ r.type }}@if (r.type === 'hourly') { · {{ hours(r.slip.workedMinutes) }} worked }<br>Base {{ money(r.slip.base) }} · OT {{ money(r.slip.overtime) }} · Bonus {{ money(r.slip.bonus) }} · Fine −{{ money(r.slip.fine) }} · @if (r.slip.pf + r.slip.esi + r.slip.pt) { PF −{{ money(r.slip.pf) }} · ESI −{{ money(r.slip.esi) }} · Prof. tax −{{ money(r.slip.pt) }} · } Deduction −{{ money(r.slip.deduction) }} · Advance −{{ money(r.slip.advance) }}<br>
             P {{ r.slip.days.present }} · L {{ r.slip.days.late }} · H {{ r.slip.days.half }} · A {{ r.slip.days.absent }} · Leave {{ r.slip.days.leave }}</div>
           @for (a of r.adjustments; track a.id) {
