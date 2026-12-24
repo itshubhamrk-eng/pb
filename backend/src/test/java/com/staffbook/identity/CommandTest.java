@@ -39,6 +39,18 @@ class CommandTest extends TestSupport {
   }
 
   @Test
+  void anUnmigratedDatabaseIsExplainedInOneLine() {
+    int shipped = Commands.shippedVersion();
+    assertTrue(shipped >= 10, "the migrations were found: " + shipped);
+    Commands.requireMigrated(db, "staffbook_test", shipped);
+    for (var refused : List.of(
+        assertThrows(IllegalStateException.class, () -> Commands.requireMigrated(db, "no_such_schema", shipped)),
+        assertThrows(IllegalStateException.class, () -> Commands.requireMigrated(db, "staffbook_test", shipped + 1)))) {
+      assertEquals("Start the app once first: ./run.sh start", refused.getMessage());
+    }
+  }
+
+  @Test
   void createsTheSuperAdminOnce() {
     superAdmin().run("+91 90000 00001");
     superAdmin().run(OWNER);

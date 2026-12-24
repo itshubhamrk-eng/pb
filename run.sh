@@ -58,17 +58,32 @@ build() {
   cp -R frontend/dist/frontend/browser backend/src/main/resources/static
 }
 
+# The build gives the jar a fixed old date, so it is touched afterwards: its date then says when it was made.
+package() { (cd backend && mvn -q -DskipTests clean package && touch target/staffbook.jar); }
+stale() {
+  [ ! -f backend/target/staffbook.jar ] ||
+    [ -n "$(find backend/src/main backend/pom.xml -type f ! -name .DS_Store -newer backend/target/staffbook.jar)" ]
+}
+
 case "${1:-start}" in
-  start) services; build; cd backend; mvn -q -DskipTests clean package; exec java -jar target/staffbook.jar ;;
+  start) services; build; package; cd backend; exec java -jar target/staffbook.jar ;;
   test) services; cd backend; mvn -q test ;;
-  owner-password|decrypt-backup|super-admin|demo)
+  super-admin|demo)
+    services
+    if stale; then
+      # Replacing the jar under a running app can break that app.
+      if lsof -t backend/target/staffbook.jar >/dev/null 2>&1; then
+        echo "StaffBook has changed since it was started. Stop the app with Ctrl+C, then run this again."; exit 1
+      fi
+      echo "Building StaffBook first. This can take a few minutes."
+      [ -f backend/src/main/resources/static/index.html ] || build
+      package
+    fi
+    [ "$1" = demo ] && MAIN=com.staffbook.identity.DemoCommand || MAIN=com.staffbook.identity.SuperAdminCommand
+    cd backend; shift; exec java -cp target/staffbook.jar -Dloader.main=$MAIN org.springframework.boot.loader.launch.PropertiesLauncher "$@" ;;
+  owner-password|decrypt-backup)
     services; cd backend; [ -f target/staffbook.jar ] || mvn -q -DskipTests package
-    case "$1" in
-      owner-password) MAIN=com.staffbook.identity.OwnerPassword ;;
-      decrypt-backup) MAIN=com.staffbook.admin.DecryptBackup ;;
-      super-admin) MAIN=com.staffbook.identity.SuperAdminCommand ;;
-      demo) MAIN=com.staffbook.identity.DemoCommand ;;
-    esac
+    [ "$1" = owner-password ] && MAIN=com.staffbook.identity.OwnerPassword || MAIN=com.staffbook.admin.DecryptBackup
     shift; exec java -cp target/staffbook.jar -Dloader.main=$MAIN org.springframework.boot.loader.launch.PropertiesLauncher "$@" ;;
   stop) for f in "$DATA/redis.pid" "$DATA/mysql.pid"; do running "$f" && kill "$(cat "$f")" || true; done ;;
   *) echo "Usage: ./run.sh [start|test|stop|owner-password [username]|decrypt-backup <file.enc> <out.sql>|super-admin <mobile>|demo <owner-mobile> <manager-mobile> <staff-mobile>]"; exit 1 ;;
