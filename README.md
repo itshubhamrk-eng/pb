@@ -45,9 +45,14 @@ Backups are made on the computer that runs the app. The web app has no backup do
   `day-<date>.sql.enc` (last 30 kept), encrypted with `BACKUP_PASSPHRASE` from `data/env`. Keep a copy of that
   passphrase somewhere else: without it the copies cannot be opened.
 - To open an off-site copy: `./run.sh decrypt-backup <file.enc> <out.sql>`. Give full paths (the command runs inside
-  `backend/`). On another computer, first set `BACKUP_PASSPHRASE` in `data/env` to the saved one.
-- To restore a dump, stop the app, keep MySQL running and load the `.sql` file into the `staffbook` database with the
-  `mysql` client.
+  `backend/`).
+- On a new computer, do this before decrypting: run `./run.sh stop` once, which creates `data/env` with new passwords.
+  Then replace its `BACKUP_PASSPHRASE` line with your saved one. Do not create `data/env` by hand: the other passwords
+  would be missing.
+- To restore a dump, stop the app and keep MySQL running (`decrypt-backup` leaves it running). Then run this and, when
+  asked, enter the `DB_PASSWORD` from `data/env`:
+
+      "${MYSQL_HOME:-/opt/homebrew/opt/mysql@8.4}/bin/mysql" --no-defaults -h 127.0.0.1 -P 33307 -u staffbook -p staffbook < <out.sql>
 
 ## Going live
 
