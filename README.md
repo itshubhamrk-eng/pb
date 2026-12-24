@@ -9,6 +9,10 @@ Needs Java 21, Maven, Node, MySQL 8.4 and Redis (`MYSQL_HOME` if MySQL is not th
     ./run.sh stop    # stops the private MySQL and Redis (stop the app with Ctrl+C first)
     ./run.sh owner-password [username]            # set the owner's password (or create the owner) on this computer
     ./run.sh decrypt-backup <file.enc> <out.sql>  # open an off-site backup
+    ./run.sh super-admin <mobile>                 # make this mobile number a super admin (creates the person if new)
+    ./run.sh demo <owner-mobile> <manager-mobile> <staff-mobile>  # two demo businesses, development only
+
+In development, login codes (OTP) are not sent by SMS; they appear in the server log.
 
 ## Features
 

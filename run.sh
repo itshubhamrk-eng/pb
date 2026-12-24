@@ -61,10 +61,15 @@ build() {
 case "${1:-start}" in
   start) services; build; cd backend; mvn -q -DskipTests clean package; exec java -jar target/staffbook.jar ;;
   test) services; cd backend; mvn -q test ;;
-  owner-password|decrypt-backup)
+  owner-password|decrypt-backup|super-admin|demo)
     services; cd backend; [ -f target/staffbook.jar ] || mvn -q -DskipTests package
-    [ "$1" = owner-password ] && MAIN=com.staffbook.identity.OwnerPassword || MAIN=com.staffbook.admin.DecryptBackup
+    case "$1" in
+      owner-password) MAIN=com.staffbook.identity.OwnerPassword ;;
+      decrypt-backup) MAIN=com.staffbook.admin.DecryptBackup ;;
+      super-admin) MAIN=com.staffbook.identity.SuperAdminCommand ;;
+      demo) MAIN=com.staffbook.identity.DemoCommand ;;
+    esac
     shift; exec java -cp target/staffbook.jar -Dloader.main=$MAIN org.springframework.boot.loader.launch.PropertiesLauncher "$@" ;;
   stop) for f in "$DATA/redis.pid" "$DATA/mysql.pid"; do running "$f" && kill "$(cat "$f")" || true; done ;;
-  *) echo "Usage: ./run.sh [start|test|stop|owner-password [username]|decrypt-backup <file.enc> <out.sql>]"; exit 1 ;;
+  *) echo "Usage: ./run.sh [start|test|stop|owner-password [username]|decrypt-backup <file.enc> <out.sql>|super-admin <mobile>|demo <owner-mobile> <manager-mobile> <staff-mobile>]"; exit 1 ;;
 esac
