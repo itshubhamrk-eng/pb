@@ -123,6 +123,7 @@ public class AuthController {
   /** Keeps this session and ends the user's other ones. */
   @PostMapping("/password")
   void changePassword(@RequestBody NewPassword p, Caller caller, HttpServletRequest req) {
+    web.requireWebSession(caller, req);
     String key = "password:fail:" + caller.userId();
     String count = redis.opsForValue().get(key);
     if (count != null && Integer.parseInt(count) >= 5)

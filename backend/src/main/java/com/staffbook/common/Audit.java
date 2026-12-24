@@ -24,13 +24,22 @@ public class Audit {
   public void log(String action, String subject, Object details) {
     var auth = SecurityContextHolder.getContext().getAuthentication();
     var caller = auth != null && auth.getPrincipal() instanceof Caller c ? c : null;
-    String text = String.valueOf(details);
+    write(caller == null ? null : caller.tenantId(), caller == null ? null : caller.userId(),
+        caller == null ? "system" : caller.name(), action, subject, String.valueOf(details));
+  }
+
+  /** Something a person did outside any business, such as logging in. Ids only: no names and no numbers. */
+  public void platform(String action, long userId, String subject) {
+    write(null, userId, "user " + userId, action, subject, "");
+  }
+
+  private void write(Long tenant, Long user, String name, String action, String subject, String text) {
     db.sql("""
         INSERT INTO audit_log (tenant_id, at, user_id, username, action, subject, details)
         VALUES (:tenant, :at, :user, :name, :action, :subject, :details)""")
-        .param("tenant", caller == null ? null : caller.tenantId())
+        .param("tenant", tenant)
         .param("at", LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC))
-        .param("user", caller == null ? null : caller.userId()).param("name", caller == null ? "system" : caller.name())
+        .param("user", user).param("name", name)
         .param("action", action).param("subject", subject)
         .param("details", text.substring(0, Math.min(2000, text.length()))).update();
   }

@@ -10,7 +10,9 @@ import com.staffbook.identity.AuthController;
 import com.staffbook.identity.Members;
 import com.staffbook.identity.WebSetup;
 import com.staffbook.payroll.PayrollService;
+import com.staffbook.tenancy.Caller;
 import com.staffbook.tenancy.Role;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.time.Clock;
@@ -242,23 +244,25 @@ class EmployeeController {
 
   /**
    * A manager approves check-ins and leave and edits attendance for the others in their branch, and sees no salaries.
-   * The change ends their open sessions, so it applies from their next login.
+   * On the web the change ends their open sessions, so it applies from their next login. The app needs no such thing: the
+   * role is read on every request.
    */
   @PutMapping("/{id}/manager")
   @Transactional
-  void manager(@PathVariable long id, @RequestBody Manager m) {
+  void manager(@PathVariable long id, @RequestBody Manager m, Caller caller, HttpServletRequest req) {
     var staff = store.staff(id);
     var login = login(id).orElseThrow(() -> bad("Give this person a login first"));
     members.setRole(login.id(), m.manager() ? Role.MANAGER : Role.STAFF);
     manages(login, m.manager() ? staff.branchId() : null);
-    web.endSessions(login.userId());
+    if (web.managesLogins(caller, req)) web.endSessions(login.userId());
     audit.log(m.manager() ? "manager.set" : "manager.removed", staff.name(), "");
   }
 
   /** Creates the staff login, or replaces the one this person already has. */
   @PutMapping("/{id}/login")
   @Transactional
-  void login(@PathVariable long id, @RequestBody AuthController.Credentials c) {
+  void login(@PathVariable long id, @RequestBody AuthController.Credentials c, Caller caller, HttpServletRequest req) {
+    web.requireWebSession(caller, req);
     var staff = store.staff(id);
     if (!staff.active()) throw bad("This person has left");
     c.check();

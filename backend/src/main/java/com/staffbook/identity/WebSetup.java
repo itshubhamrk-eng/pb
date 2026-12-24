@@ -1,13 +1,18 @@
 package com.staffbook.identity;
 
+import com.staffbook.tenancy.Caller;
+import com.staffbook.tenancy.CallerFilter;
+import jakarta.servlet.http.HttpServletRequest;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Optional;
 import java.util.concurrent.ThreadLocalRandom;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Component;
+import org.springframework.web.server.ResponseStatusException;
 
 /** The web app works for exactly one business: the one marked web_login. */
 @Component
@@ -48,6 +53,17 @@ public class WebSetup {
     db.sql("INSERT INTO users (name, username, password_hash, stamp, created_at) VALUES (?, ?, ?, ?, ?)")
         .params(username, username, passwordHash, stamp, LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC)).update(key);
     return key.getKey().longValue();
+  }
+
+  /** True only for the web session chain, in the web business. Users are shared, so no other business may touch their web logins. */
+  public boolean managesLogins(Caller caller, HttpServletRequest req) {
+    return Boolean.TRUE.equals(req.getAttribute(CallerFilter.WEB_SESSION)) && caller.tenantId() != null
+        && webTenantId().equals(Optional.of(caller.tenantId()));
+  }
+
+  /** For every handler that writes a username or a password. */
+  public void requireWebSession(Caller caller, HttpServletRequest req) {
+    if (!managesLogins(caller, req)) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Use the web app for web logins");
   }
 
   public Optional<String> username(long userId) {

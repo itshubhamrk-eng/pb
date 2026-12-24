@@ -7,6 +7,8 @@ import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Clock;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
@@ -32,27 +34,32 @@ import org.springframework.web.server.ResponseStatusException;
 public class OtpService {
   private static final int CODE_SECONDS = 300, ATTEMPTS = 5, GAP_SECONDS = 30;
   private static final int PER_MOBILE = 3, MOBILE_SECONDS = 15 * 60;
+  private static final int PER_DAY = 10, DAY_SECONDS = 24 * 60 * 60;
   private static final int PER_ADDRESS = 20, ADDRESS_SECONDS = 60 * 60;
+  private static final int VERIFY_PER_ADDRESS = 30, VERIFY_SECONDS = 15 * 60;
   private static final int SPARE_SECONDS = 60;
 
-  /** Counts this request unless one of the limits is reached. KEYS: gap, mobile, address. */
+  /** One key that may be counted "limit" times in "seconds", starting at the first time. */
+  private record Window(String key, int limit, int seconds) {}
+
+  /** Counts once in every window, unless one of them is full. ARGV: now, spare, then limit and seconds for each key. */
   private static final RedisScript<Long> ADMIT = new DefaultRedisScript<>("""
       local now, spare = tonumber(ARGV[1]), tonumber(ARGV[2])
-      local gap = tonumber(redis.call('GET', KEYS[1]))
-      if gap and gap > now then return 0 end
-      local function window(key, seconds)
+      local count, ends = {}, {}
+      for i, key in ipairs(KEYS) do
+        local limit, seconds = tonumber(ARGV[2 * i + 1]), tonumber(ARGV[2 * i + 2])
         local v = redis.call('HMGET', key, 'c', 'until')
-        if v[2] and tonumber(v[2]) > now then return tonumber(v[1]), tonumber(v[2]) end
-        return 0, now + seconds
+        if v[2] and tonumber(v[2]) > now then
+          count[i], ends[i] = tonumber(v[1]), tonumber(v[2])
+        else
+          count[i], ends[i] = 0, now + seconds
+        end
+        if count[i] >= limit then return 0 end
       end
-      local mobiles, mobileEnd = window(KEYS[2], tonumber(ARGV[5]))
-      local addresses, addressEnd = window(KEYS[3], tonumber(ARGV[7]))
-      if mobiles >= tonumber(ARGV[4]) or addresses >= tonumber(ARGV[6]) then return 0 end
-      redis.call('SET', KEYS[1], now + tonumber(ARGV[3]), 'EX', tonumber(ARGV[3]) + spare)
-      redis.call('HSET', KEYS[2], 'c', mobiles + 1, 'until', mobileEnd)
-      redis.call('EXPIRE', KEYS[2], tonumber(ARGV[5]) + spare)
-      redis.call('HSET', KEYS[3], 'c', addresses + 1, 'until', addressEnd)
-      redis.call('EXPIRE', KEYS[3], tonumber(ARGV[7]) + spare)
+      for i, key in ipairs(KEYS) do
+        redis.call('HSET', key, 'c', count[i] + 1, 'until', ends[i])
+        redis.call('EXPIRE', key, tonumber(ARGV[2 * i + 2]) + spare)
+      end
       return 1
       """, Long.class);
 
@@ -93,6 +100,7 @@ public class OtpService {
     this.clock = clock;
     this.sms = sms.getIfAvailable();
     if (this.sms == null) throw new IllegalStateException("No SMS provider configured for production mode");
+    if (secret.isBlank()) throw new IllegalStateException("OTP_SECRET must not be empty");
     this.secret = new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
   }
 
@@ -100,11 +108,8 @@ public class OtpService {
   public void request(String mobile, String ip) {
     String number = Mobile.normalise(mobile).orElseThrow(() -> bad("Enter a 10-digit mobile number"));
     // Before looking for the user, so the answer is the same for numbers nobody has.
-    Long admitted = redis.execute(ADMIT, List.of("otp:gap:" + number, "otp:m:" + number, "otp:ip:" + ip),
-        text(now()), text(SPARE_SECONDS), text(GAP_SECONDS), text(PER_MOBILE), text(MOBILE_SECONDS),
-        text(PER_ADDRESS), text(ADDRESS_SECONDS));
-    if (admitted != 1)
-      throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Too many requests. Try again later.");
+    admit(new Window("otp:gap:" + number, 1, GAP_SECONDS), new Window("otp:m:" + number, PER_MOBILE, MOBILE_SECONDS),
+        new Window("otp:d:" + number, PER_DAY, DAY_SECONDS), new Window("otp:ip:" + ip, PER_ADDRESS, ADDRESS_SECONDS));
     if (userId(number).isEmpty()) return;
     String code = String.format(Locale.ROOT, "%06d", random.nextInt(1_000_000));
     redis.execute(STORE, List.of(key(number)), hash(number, code), text(now() + CODE_SECONDS),
@@ -112,8 +117,9 @@ public class OtpService {
     sms.sendOtp(number, code);
   }
 
-  /** The user id when the code is right; empty when wrong, expired, used, or attempts exhausted. */
-  public Optional<Long> verify(String mobile, String code) {
+  /** The user id when the code is right; empty when wrong, expired, used, or attempts exhausted. Throws 429 when rate limited. */
+  public Optional<Long> verify(String mobile, String code, String ip) {
+    admit(new Window("otp:vip:" + ip, VERIFY_PER_ADDRESS, VERIFY_SECONDS));
     String number = Mobile.normalise(mobile).orElse(null);
     if (number == null || code == null) return Optional.empty();
     List<?> stored = redis.execute(ATTEMPT, List.of(key(number)));
@@ -127,6 +133,13 @@ public class OtpService {
       return Optional.empty();
     }
     return discard(number, expected) ? userId(number) : Optional.empty();
+  }
+
+  private void admit(Window... windows) {
+    var args = new ArrayList<String>(List.of(text(now()), text(SPARE_SECONDS)));
+    for (var w : windows) args.addAll(List.of(text(w.limit()), text(w.seconds())));
+    if (redis.execute(ADMIT, Arrays.stream(windows).map(Window::key).toList(), args.toArray()) != 1)
+      throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Too many requests. Try again later.");
   }
 
   private boolean discard(String mobile, String hash) {

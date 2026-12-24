@@ -9,6 +9,11 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -47,10 +52,26 @@ public abstract class TestSupport {
     redis.getConnectionFactory().getConnection().serverCommands().flushDb();
   }
 
+  /** Runs the same call twice at the same moment. */
+  public static <T> List<T> together(Callable<T> call) throws Exception {
+    var gate = new CyclicBarrier(2);
+    try (var threads = Executors.newFixedThreadPool(2)) {
+      Callable<T> both = () -> {
+        gate.await(10, TimeUnit.SECONDS);
+        return call.call();
+      };
+      var first = threads.submit(both);
+      var second = threads.submit(both);
+      return List.of(first.get(), second.get());
+    }
+  }
+
   /** An HTTP client that keeps cookies and sends the CSRF token back, like the browser. */
   public class Client {
     public final CookieManager cookies = new CookieManager();
     final HttpClient http = HttpClient.newBuilder().cookieHandler(cookies).build();
+    /** The Authorization header, or null for none. */
+    public String authorization;
 
     public HttpResponse<String> send(String method, String path, String body) throws Exception {
       var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
@@ -58,11 +79,17 @@ public abstract class TestSupport {
           .method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body));
       cookies.getCookieStore().getCookies().stream().filter(c -> c.getName().equals("XSRF-TOKEN"))
           .forEach(c -> request.header("X-XSRF-TOKEN", c.getValue()));
+      if (authorization != null) request.header("Authorization", authorization);
       return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
     }
 
     public int status(String method, String path, String body) throws Exception {
       return send(method, path, body).statusCode();
+    }
+
+    public Client bearer(String token) {
+      authorization = "Bearer " + token;
+      return this;
     }
 
     public Client open() throws Exception {
