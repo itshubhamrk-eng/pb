@@ -2,6 +2,7 @@ package com.staffbook.time;
 
 import static com.staffbook.common.Errors.bad;
 import static com.staffbook.common.Errors.conflict;
+import static com.staffbook.common.Errors.missing;
 
 import com.staffbook.common.Audit;
 import com.staffbook.common.Notices;
@@ -50,19 +51,27 @@ class LeaveController {
     if (r.to().isBefore(r.from()) || r.from().plusDays(30).isBefore(r.to())) throw bad("Leave is 1 to 31 days");
     store.lock(staff.id());
     int overlap = store.db.sql("""
-        SELECT COUNT(*) FROM leave_request WHERE staff_id = ? AND status <> 'REJECTED' AND from_date <= ? AND to_date >= ?""")
-        .params(staff.id(), r.to(), r.from()).query(Integer.class).single();
+        SELECT COUNT(*) FROM leave_request WHERE tenant_id = :tenant AND staff_id = :staff AND status <> 'REJECTED'
+          AND from_date <= :to AND to_date >= :from""")
+        .param("staff", staff.id()).param("to", r.to()).param("from", r.from()).query(Integer.class).single();
     if (overlap > 0) throw conflict("You already asked for leave on these dates");
-    store.db.sql("INSERT INTO leave_request (staff_id, from_date, to_date, reason, created_at) VALUES (?, ?, ?, ?, ?)")
-        .params(staff.id(), r.from(), r.to(), r.reason().trim(), LocalDateTime.now(clock)).update();
+    store.db.sql("""
+        INSERT INTO leave_request (tenant_id, staff_id, from_date, to_date, reason, created_at)
+        VALUES (:tenant, :staff, :from, :to, :reason, :now)""")
+        .param("staff", staff.id()).param("from", r.from()).param("to", r.to()).param("reason", r.reason().trim())
+        .param("now", LocalDateTime.now(clock)).update();
     audit.log("leave.asked", staff.name(), r.from() + " to " + r.to() + ", " + r.reason().trim());
   }
 
   @DeleteMapping("/me/leave/{id}")
   void cancel(Caller caller, @PathVariable long id) {
     var staff = scope.self(caller);
-    int gone = store.db.sql("DELETE FROM leave_request WHERE id = ? AND staff_id = ? AND status = 'PENDING'")
-        .params(id, staff.id()).update();
+    if (store.db.sql("SELECT COUNT(*) FROM leave_request WHERE tenant_id = :tenant AND id = :id AND staff_id = :staff")
+        .param("id", id).param("staff", staff.id()).query(Integer.class).single() == 0)
+      throw missing("That request no longer exists");
+    int gone = store.db.sql("""
+        DELETE FROM leave_request WHERE tenant_id = :tenant AND id = :id AND staff_id = :staff AND status = 'PENDING'""")
+        .param("id", id).param("staff", staff.id()).update();
     if (gone == 0) throw conflict("Only a request that is still waiting can be cancelled");
     audit.log("leave.cancelled", staff.name(), "request " + id);
   }
@@ -91,7 +100,7 @@ class LeaveController {
     for (var row : store.db.sql("""
         SELECT id, staff_id AS staffId, DATE_FORMAT(from_date, '%Y-%m-%d') AS fromDate,
           DATE_FORMAT(to_date, '%Y-%m-%d') AS toDate, reason
-        FROM leave_request WHERE status = 'PENDING' ORDER BY id""").query().listOfRows()) {
+        FROM leave_request WHERE tenant_id = :tenant AND status = 'PENDING' ORDER BY id""").query().listOfRows()) {
       var staff = store.staff(((Number) row.get("staffId")).longValue());
       if (!scope.covers(caller, staff)) continue;
       var item = new LinkedHashMap<String, Object>(row);
@@ -107,9 +116,11 @@ class LeaveController {
   @PostMapping("/leave/{id}/{decision}")
   @Transactional
   void decide(Caller caller, @PathVariable long id, @PathVariable String decision) {
-    var asked = store.db.sql("SELECT staff_id, from_date, to_date, status FROM leave_request WHERE id = ? FOR UPDATE").param(id)
+    var asked = store.db.sql("""
+        SELECT staff_id, from_date, to_date, status FROM leave_request
+        WHERE tenant_id = :tenant AND id = :id FOR UPDATE""").param("id", id)
         .query((r, i) -> new Asked(r.getLong(1), r.getObject(2, LocalDate.class), r.getObject(3, LocalDate.class), r.getString(4)))
-        .optional().orElseThrow(() -> bad("That request no longer exists"));
+        .optional().orElseThrow(() -> missing("That request no longer exists"));
     var staff = scope.staff(caller, asked.staffId());
     if (!asked.status().equals("PENDING")) throw conflict("Already decided");
     boolean approve = decision.equals("approve");
@@ -120,13 +131,14 @@ class LeaveController {
         if (store.isFinal(staff.id(), day)) throw conflict("Salary for " + YearMonth.from(day) + " is finalised");
         if (store.dayOff(staff, day) != null || store.mark(staff.id(), day).get("status") != null) continue;
         store.db.sql("""
-            INSERT INTO attendance (staff_id, work_date, status, note) VALUES (?, ?, 'V', 'Leave approved')
+            INSERT INTO attendance (tenant_id, staff_id, work_date, status, note)
+            VALUES (:tenant, :staff, :day, 'V', 'Leave approved')
             ON DUPLICATE KEY UPDATE status = 'V', note = 'Leave approved', pending_note = NULL""")
-            .params(staff.id(), day).update();
+            .param("staff", staff.id()).param("day", day).update();
       }
     }
-    store.db.sql("UPDATE leave_request SET status = ?, decided_by = ? WHERE id = ?")
-        .params(approve ? "APPROVED" : "REJECTED", caller.name(), id).update();
+    store.db.sql("UPDATE leave_request SET status = :status, decided_by = :by WHERE tenant_id = :tenant AND id = :id")
+        .param("status", approve ? "APPROVED" : "REJECTED").param("by", caller.name()).param("id", id).update();
     String dates = asked.from() + " to " + asked.to();
     notices.send(staff.id(), approve ? "LEAVE_APPROVED" : "LEAVE_REJECTED", dates);
     store.changed();

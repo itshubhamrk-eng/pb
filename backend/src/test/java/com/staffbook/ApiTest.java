@@ -61,8 +61,7 @@ class ApiTest {
   @BeforeEach
   void clean() {
     time(9, 30);
-    for (String t : new String[] {"memberships", "devices", "users", "staff", "branch", "shift", "holiday", "audit_log", "tenants"}) db.sql("DELETE FROM " + t).update();
-    db.sql("UPDATE settings SET late_fine = 50, radius = 100, shop_lat = NULL, shop_lng = NULL, pt_amount = 0").update();
+    for (String t : new String[] {"memberships", "devices", "users", "staff", "branch", "shift", "holiday", "settings", "audit_log", "tenants"}) db.sql("DELETE FROM " + t).update();
     redis.getConnectionFactory().getConnection().serverCommands().flushDb();
   }
 
@@ -182,16 +181,11 @@ class ApiTest {
         "{\"username\":\"meena\",\"password\":\"" + PASSWORD + "\"}"));
     assertEquals("MANAGER", role("meena"), "a replaced login keeps the role");
     assertEquals(java.util.List.of(Long.parseLong(north)), branchesOf("meena"));
-    var backup = owner.send("GET", "/api/backup", null);
-    assertEquals(200, owner.status("POST", "/api/restore", backup.body()));
-    assertEquals("MANAGER", role("meena"), "a restore keeps the logins");
-    assertEquals(java.util.List.of(Long.parseLong(north)), branchesOf("meena"));
-    assertEquals(4, count("memberships"));
     assertEquals(200, manager.login("/api/login", "meena", PASSWORD));
 
     String team = manager.send("GET", "/api/attendance/" + TODAY, null).body();
     assertTrue(team.contains("Ravi") && !team.contains("Sunil") && !team.contains("Meena"), team);
-    for (String path : new String[] {"/api/home", "/api/payroll/2026-12", "/api/staff/" + ravi, "/api/settings", "/api/backup"})
+    for (String path : new String[] {"/api/home", "/api/payroll/2026-12", "/api/staff/" + ravi, "/api/settings"})
       assertEquals(403, manager.status("GET", path, null), path);
     String present = "{\"status\":\"P\",\"otHours\":0}";
     assertEquals(200, manager.status("PUT", "/api/attendance/" + TODAY + "/" + ravi, present));
@@ -253,6 +247,97 @@ class ApiTest {
     assertTrue(session.contains("\"user\":null"), session);
   }
 
+  private long insert(String sql) {
+    var key = new org.springframework.jdbc.support.GeneratedKeyHolder();
+    db.sql(sql).update(key);
+    return key.getKey().longValue();
+  }
+
+  @Test
+  void anotherBusinessIsInvisible() throws Exception {
+    var owner = new Client().open();
+    assertEquals(200, owner.login("/api/setup", "owner", PASSWORD));
+    String mine = hire(owner, "Amit", "null");
+    long web = db.sql("SELECT id FROM tenants").query(Long.class).single();
+    long b = insert("INSERT INTO tenants (name, created_at) VALUES ('Other', UTC_TIMESTAMP())");
+    long shift = insert("INSERT INTO shift (tenant_id, name, start_time, end_time) VALUES (" + b + ", 'Bshift', '09:00', '18:00')");
+    long branch = insert("INSERT INTO branch (tenant_id, name) VALUES (" + b + ", 'Bbranch')");
+    long staff = insert("INSERT INTO staff (tenant_id, name, job, pay_type, rate, shift_id, branch_id) VALUES ("
+        + b + ", 'Bstaff', 'Helper', 'monthly', 9000, " + shift + ", " + branch + ")");
+    String row = " (tenant_id, staff_id, ", at = ") VALUES (" + b + ", " + staff + ", ";
+    db.sql("INSERT INTO holiday (tenant_id, day, name) VALUES (" + b + ", '2026-12-21', 'Bday')").update();
+    db.sql("INSERT INTO attendance" + row + "work_date, status, check_in" + at + "'2026-12-21', 'P', '09:00')").update();
+    db.sql("INSERT INTO payslips" + row + "pay_month, base, overtime, fine, advance, net, present, late, half, absent, leave_days, ot_hours"
+        + at + "'2026-12', 9000, 0, 0, 0, 9000, 1, 0, 0, 0, 0, 0)").update();
+    long leave = insert("INSERT INTO leave_request" + row + "from_date, to_date, reason, created_at" + at + "'2026-12-22', '2026-12-22', 'Breason', UTC_TIMESTAMP())");
+    long bonus = insert("INSERT INTO adjustment" + row + "pay_month, kind, amount, reason" + at + "'2026-12', 'BONUS', 5, 'Bbonus')");
+    long raise = insert("INSERT INTO salary_revision" + row + "effective_month, pay_type, rate, reason" + at + "'2027-01', 'monthly', 9500, 'Braise')");
+    insert("INSERT INTO audit_log (tenant_id, at, username, action, subject, details) VALUES (" + b + ", UTC_TIMESTAMP(), 'x', 'x', 'Baudit', '')");
+
+    for (String path : new String[] {"/api/home", "/api/payroll/2026-12", "/api/shifts", "/api/holidays", "/api/branches",
+        "/api/approvals", "/api/attendance/" + TODAY, "/api/audit"}) {
+      var seen = owner.send("GET", path, null);
+      assertEquals(200, seen.statusCode(), path);
+      for (String name : new String[] {"Bstaff", "Bshift", "Bbranch", "Bday", "Breason", "Bbonus", "Baudit"})
+        assertFalse(seen.body().contains(name), path + ": " + seen.body());
+    }
+    assertTrue(owner.send("GET", "/api/home", null).body().contains("\"present\":0,\"absent\""));
+    assertFalse(owner.send("GET", "/api/attendance/" + TODAY, null).body().contains("Holiday"), "their holiday is not ours");
+    assertNotNull(redis.opsForValue().get("t:" + web + ":cache:home"));
+
+    String details = "{\"name\":\"Amit\",\"job\":\"Helper\",";
+    for (String[] call : new String[][] {
+        {"GET", "/api/staff/" + staff, null}, {"PUT", "/api/staff/" + staff, details + "\"phone\":\"\"}"},
+        {"POST", "/api/staff/" + staff + "/advances", "{\"amount\":1,\"installment\":1}"},
+        {"DELETE", "/api/staff/" + mine + "/salary/" + raise, null}, {"DELETE", "/api/staff/" + staff + "/salary/" + raise, null},
+        {"PUT", "/api/staff/" + mine, details + "\"shiftId\":" + shift + "}"},
+        {"PUT", "/api/staff/" + mine, details + "\"branchId\":" + branch + "}"},
+        {"GET", "/api/payroll/2026-12/payslips/" + staff, null}, {"DELETE", "/api/payroll/adjustments/" + bonus, null},
+        {"PUT", "/api/attendance/" + TODAY + "/" + staff, "{\"status\":\"A\",\"otHours\":0}"},
+        {"POST", "/api/checkins/" + staff + "/approve", null}, {"POST", "/api/leave/" + leave + "/approve", null},
+        {"PUT", "/api/branches/" + branch + "/location", "{\"lat\":1,\"lng\":1}"}, {"DELETE", "/api/branches/" + branch, null},
+        {"DELETE", "/api/shifts/" + shift, null}, {"DELETE", "/api/holidays/2026-12-21", null}})
+      assertEquals(404, owner.status(call[0], call[1], call[2]), call[0] + " " + call[1]);
+
+    assertEquals(200, owner.status("POST", "/api/payroll/2026-12/finalise", null));
+    assertEquals(200, owner.status("POST", "/api/payroll/2026-12/pay", null));
+    assertEquals(200, owner.status("PUT", "/api/settings/shop", "{\"lat\":1,\"lng\":1}"));
+    assertEquals(1, count("payslips WHERE tenant_id = " + b + " AND status = 'PAID' AND paid_on IS NULL"), "untouched by our pay run");
+    assertEquals(1, count("staff WHERE tenant_id = " + b + " AND shift_id = " + shift + " AND rate = 9000 AND advance_balance = 0"));
+    assertEquals(0, count("settings WHERE tenant_id = " + b));
+    assertEquals(200, owner.status("POST", "/api/shifts",
+        "{\"name\":\"Bshift\",\"start\":\"09:00\",\"end\":\"18:00\",\"graceMinutes\":10,\"weeklyOff\":null}"), "names are unique per business");
+
+    assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () -> db.sql(
+        "INSERT INTO advances (tenant_id, staff_id, amount, installment, given_on) VALUES (" + web + ", " + staff + ", 1, 1, '2026-12-21')").update(),
+        "the database refuses a child of another business's staff");
+  }
+
+  @Test
+  void settingsStartWithTheDefaultsAndHistoryKnowsTheUser() throws Exception {
+    var owner = new Client().open();
+    assertEquals(200, owner.login("/api/setup", "owner", PASSWORD));
+    assertEquals(0, count("settings"));
+    assertEquals(200, owner.status("PUT", "/api/settings/shop", "{\"lat\":12.5,\"lng\":77.5}"), "before anyone read them");
+    String settings = owner.send("GET", "/api/settings", null).body();
+    assertTrue(settings.contains("\"lateFine\":50,\"radius\":100,\"shopLat\":12.5"), settings);
+    assertTrue(settings.contains("\"selfieDays\":90,\"leaveDays\":12,\"pfRate\":12.0,\"pfCeiling\":15000"), settings);
+    assertEquals(1, count("audit_log a JOIN users u ON u.id = a.user_id JOIN tenants t ON t.id = a.tenant_id WHERE a.action = 'settings.changed'"));
+  }
+
+  @Test
+  void aRemovedShiftLeavesItsStaffWithoutOne() throws Exception {
+    var owner = new Client().open();
+    assertEquals(200, owner.login("/api/setup", "owner", PASSWORD));
+    assertEquals(200, owner.status("POST", "/api/shifts",
+        "{\"name\":\"Day\",\"start\":\"09:00\",\"end\":\"18:00\",\"graceMinutes\":10,\"weeklyOff\":7}"));
+    String shift = find(owner.send("GET", "/api/shifts", null).body(), "\"id\":(\\d+)");
+    String id = hire(owner, "Amit", "null");
+    assertEquals(200, owner.status("PUT", "/api/staff/" + id, "{\"name\":\"Amit\",\"job\":\"Helper\",\"shiftId\":" + shift + "}"));
+    assertEquals(200, owner.status("DELETE", "/api/shifts/" + shift, null));
+    assertTrue(owner.send("GET", "/api/staff/" + id, null).body().contains("\"shiftId\":null"));
+  }
+
   @Test
   void theRoleIsReadOnEveryRequest() throws Exception {
     var owner = new Client().open();
@@ -306,7 +391,6 @@ class ApiTest {
     var staff = new Client().open();
     assertEquals(200, staff.login("/api/login", "amit", PASSWORD));
     assertEquals(403, staff.status("GET", "/api/home", null));
-    assertEquals(403, staff.status("GET", "/api/backup", null));
     String selfie = "{\"selfie\":\"" + Base64.getEncoder().encodeToString(new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 1, 2}) + "\"}";
     assertEquals(409, staff.status("POST", "/api/me/checkin", selfie), "consent comes first");
     assertEquals(200, staff.status("POST", "/api/me/consent", null));
@@ -379,22 +463,12 @@ class ApiTest {
     assertTrue(staff.send("GET", "/api/me", null).body().contains("\"bonus\":50"));
     assertEquals(409, owner.status("PUT", "/api/attendance/" + TODAY + "/" + id, "{\"status\":\"A\",\"otHours\":0}"));
 
-    var backup = owner.send("GET", "/api/backup", null);
-    assertEquals(200, backup.statusCode());
-    assertFalse(backup.body().contains("password"));
-    assertTrue(backup.body().contains("festival") && backup.body().contains("2027-01"), "new tables are backed up");
     assertEquals(200, owner.status("POST", "/api/staff/" + id + "/deactivate", "{}"));
     assertEquals(401, staff.status("GET", "/api/me", null), "leaving removes the login");
     assertEquals(0, count("users WHERE username = 'amit'"), "no user is left without a business");
     assertTrue(owner.send("GET", "/api/payroll/" + month, null).body().contains("Amit K"), "history stays");
     assertTrue(owner.send("GET", "/api/audit", null).body().contains("staff.deactivated"));
     assertFalse(owner.send("GET", "/api/audit", null).body().contains(PASSWORD));
-    var restored = owner.send("POST", "/api/restore", backup.body());
-    assertEquals(200, restored.statusCode(), restored.body());
-    assertTrue(owner.send("GET", "/api/home", null).body().contains("Amit"));
-    assertEquals(400, owner.status("POST", "/api/restore",
-        "{\"staff\":[{\"id\":1,\"name\":\"x\"}],\"attendance\":[],\"advances\":[],\"payslips\":[],\"settings\":[]}"));
-    assertTrue(owner.send("GET", "/api/home", null).body().contains("Amit"), "bad restore changes nothing");
 
     var owner2 = new Client().open();
     assertEquals(200, owner2.login("/api/login", "owner", PASSWORD));

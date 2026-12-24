@@ -20,8 +20,10 @@ class LeaveService {
   /** Paid leave days marked in the current calendar year, whoever marked them. */
   int used(long staffId) {
     int year = LocalDate.now(clock).getYear();
-    return store.db.sql("SELECT COUNT(*) FROM attendance WHERE staff_id = ? AND status = 'V' AND work_date BETWEEN ? AND ?")
-        .params(staffId, LocalDate.of(year, 1, 1), LocalDate.of(year, 12, 31)).query(Integer.class).single();
+    return store.db.sql("""
+        SELECT COUNT(*) FROM attendance
+        WHERE tenant_id = :tenant AND staff_id = :staff AND status = 'V' AND work_date BETWEEN :from AND :to""")
+        .param("staff", staffId).param("from", LocalDate.of(year, 1, 1)).param("to", LocalDate.of(year, 12, 31)).query(Integer.class).single();
   }
 
   Map<String, Object> summary(long staffId) {
@@ -30,7 +32,8 @@ class LeaveService {
     out.put("used", used(staffId));
     out.put("requests", store.db.sql("""
         SELECT id, DATE_FORMAT(from_date, '%Y-%m-%d') AS fromDate, DATE_FORMAT(to_date, '%Y-%m-%d') AS toDate, reason, status
-        FROM leave_request WHERE staff_id = ? ORDER BY id DESC LIMIT 10""").param(staffId).query().listOfRows());
+        FROM leave_request WHERE tenant_id = :tenant AND staff_id = :staff ORDER BY id DESC LIMIT 10""")
+        .param("staff", staffId).query().listOfRows());
     return out;
   }
 }

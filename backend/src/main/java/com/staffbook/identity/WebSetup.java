@@ -4,6 +4,7 @@ import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Optional;
+import java.util.concurrent.ThreadLocalRandom;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Component;
@@ -47,5 +48,25 @@ public class WebSetup {
     db.sql("INSERT INTO users (name, username, password_hash, stamp, created_at) VALUES (?, ?, ?, ?, ?)")
         .params(username, username, passwordHash, stamp, LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC)).update(key);
     return key.getKey().longValue();
+  }
+
+  public Optional<String> username(long userId) {
+    return db.sql("SELECT username FROM users WHERE id = ? AND username IS NOT NULL").param(userId).query(String.class).optional();
+  }
+
+  /** True when someone other than this user has the username. */
+  public boolean taken(String username, long userId) {
+    return db.sql("SELECT COUNT(*) FROM users WHERE username = ? AND id <> ?").params(username, userId)
+        .query(Integer.class).single() > 0;
+  }
+
+  /** New credentials for the same person. The name follows the username until they have a mobile number. */
+  public void replaceUser(long userId, String username, String passwordHash, long stamp) {
+    db.sql("UPDATE users SET username = ?, name = IF(mobile IS NULL, ?, name), password_hash = ?, stamp = ? WHERE id = ?")
+        .params(username, username, passwordHash, stamp, userId).update();
+  }
+
+  public void endSessions(long userId) {
+    db.sql("UPDATE users SET stamp = ? WHERE id = ?").params(ThreadLocalRandom.current().nextLong(), userId).update();
   }
 }

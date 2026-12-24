@@ -2,6 +2,7 @@ package com.staffbook.admin;
 
 import static com.staffbook.common.Errors.bad;
 import static com.staffbook.common.Errors.conflict;
+import static com.staffbook.common.Errors.missing;
 
 import com.staffbook.common.Audit;
 import com.staffbook.common.Store;
@@ -35,22 +36,24 @@ class BranchController {
   void add(@Valid @RequestBody NewBranch b) {
     String name = b.name().trim();
     if (store.branches().stream().anyMatch(x -> x.name().equalsIgnoreCase(name))) throw bad("That branch already exists");
-    store.db.sql("INSERT INTO branch (name) VALUES (?)").param(name).update();
+    store.db.sql("INSERT INTO branch (tenant_id, name) VALUES (:tenant, :name)").param("name", name).update();
     audit.log("branch.added", name, "");
   }
 
   @PutMapping("/{id}/location")
   void locate(@PathVariable long id, @Valid @RequestBody Place p) {
-    if (store.db.sql("UPDATE branch SET lat = ?, lng = ? WHERE id = ?").params(p.lat(), p.lng(), id).update() == 0)
-      throw bad("Unknown branch");
+    if (store.db.sql("UPDATE branch SET lat = :lat, lng = :lng WHERE tenant_id = :tenant AND id = :id")
+        .param("lat", p.lat()).param("lng", p.lng()).param("id", id).update() == 0) throw missing("Unknown branch");
     audit.log("branch.located", String.valueOf(id), p);
   }
 
   @DeleteMapping("/{id}")
   void remove(@PathVariable long id) {
-    if (store.db.sql("SELECT COUNT(*) FROM staff WHERE branch_id = ?").param(id).query(Integer.class).single() > 0)
+    if (store.db.sql("SELECT COUNT(*) FROM staff WHERE tenant_id = :tenant AND branch_id = :id").param("id", id)
+        .query(Integer.class).single() > 0)
       throw conflict("Move its staff to another branch first");
-    store.db.sql("DELETE FROM branch WHERE id = ?").param(id).update();
+    if (store.db.sql("DELETE FROM branch WHERE tenant_id = :tenant AND id = :id").param("id", id).update() == 0)
+      throw missing("Unknown branch");
     audit.log("branch.removed", String.valueOf(id), "");
   }
 }

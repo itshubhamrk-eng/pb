@@ -28,7 +28,7 @@ class HomeController {
   @GetMapping(value = "/api/home", produces = "application/json")
   String home() {
     LocalDate today = LocalDate.now(clock);
-    String cached = store.redis.opsForValue().get(Store.HOME_CACHE);
+    String cached = store.redis.opsForValue().get(store.db.key(Store.HOME_CACHE));
     if (cached != null && cached.startsWith("{\"date\":\"" + today)) return cached;
     var everyone = store.everyone();
     int present = 0, absent = 0, late = 0, leave = 0;
@@ -48,15 +48,17 @@ class HomeController {
     out.put("expected", everyone.stream().filter(Store.Staff::active).count());
     // People whose check-in is accepted and who have not checked out yet.
     out.put("inNow", store.db.sql("""
-        SELECT s.id, s.name, a.check_in AS since FROM attendance a JOIN staff s ON s.id = a.staff_id
-        WHERE a.work_date = ? AND a.status IS NOT NULL AND a.check_in IS NOT NULL AND a.check_out IS NULL AND s.active
-        ORDER BY a.check_in, s.name""").param(today).query().listOfRows());
+        SELECT s.id, s.name, a.check_in AS since
+        FROM attendance a JOIN staff s ON s.tenant_id = a.tenant_id AND s.id = a.staff_id
+        WHERE a.tenant_id = :tenant AND a.work_date = :today AND a.status IS NOT NULL AND a.check_in IS NOT NULL
+          AND a.check_out IS NULL AND s.active
+        ORDER BY a.check_in, s.name""").param("today", today).query().listOfRows());
     out.put("week", week(today));
     out.put("toPay", payroll.month(YearMonth.from(today)).stream().filter(r -> !r.status().equals("PAID")).mapToInt(r -> r.slip().net()).sum());
     out.put("advances", everyone.stream().mapToInt(Store.Staff::advance).sum());
     out.put("staff", everyone);
     String body = json.writeValueAsString(out);
-    store.redis.opsForValue().set(Store.HOME_CACHE, body, Duration.ofMinutes(1));
+    store.redis.opsForValue().set(store.db.key(Store.HOME_CACHE), body, Duration.ofMinutes(1));
     return body;
   }
 
@@ -65,8 +67,8 @@ class HomeController {
     var counts = new HashMap<String, Integer>();
     store.db.sql("""
         SELECT work_date AS day, COUNT(*) AS present FROM attendance
-        WHERE work_date BETWEEN ? AND ? AND status IN ('P','L','H') GROUP BY work_date""")
-        .params(today.minusDays(6), today).query().listOfRows()
+        WHERE tenant_id = :tenant AND work_date BETWEEN :from AND :to AND status IN ('P','L','H') GROUP BY work_date""")
+        .param("from", today.minusDays(6)).param("to", today).query().listOfRows()
         .forEach(r -> counts.put(r.get("day").toString(), ((Number) r.get("present")).intValue()));
     var days = new ArrayList<Map<String, Object>>();
     for (int back = 6; back >= 0; back--) {

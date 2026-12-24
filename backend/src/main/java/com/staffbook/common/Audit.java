@@ -23,16 +23,23 @@ public class Audit {
 
   public void log(String action, String subject, Object details) {
     var auth = SecurityContextHolder.getContext().getAuthentication();
-    String who = auth != null && auth.getPrincipal() instanceof Caller caller ? caller.name() : "system";
+    var caller = auth != null && auth.getPrincipal() instanceof Caller c ? c : null;
     String text = String.valueOf(details);
-    db.sql("INSERT INTO audit_log (at, username, action, subject, details) VALUES (?, ?, ?, ?, ?)")
-        .params(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC), who,
-            action, subject, text.substring(0, Math.min(2000, text.length())))
-        .update();
+    db.sql("""
+        INSERT INTO audit_log (tenant_id, at, user_id, username, action, subject, details)
+        VALUES (:tenant, :at, :user, :name, :action, :subject, :details)""")
+        .param("tenant", caller == null ? null : caller.tenantId())
+        .param("at", LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC))
+        .param("user", caller == null ? null : caller.userId()).param("name", caller == null ? "system" : caller.name())
+        .param("action", action).param("subject", subject)
+        .param("details", text.substring(0, Math.min(2000, text.length()))).update();
   }
 
+  /** The history of the caller's own business. */
   public List<Map<String, Object>> latest() {
-    return db.sql("SELECT CONCAT(DATE_FORMAT(at, '%Y-%m-%dT%H:%i:%s'), 'Z') AS at, username, action, subject, details FROM audit_log ORDER BY id DESC LIMIT 200")
+    return db.sql("""
+        SELECT CONCAT(DATE_FORMAT(at, '%Y-%m-%dT%H:%i:%s'), 'Z') AS at, username, action, subject, details FROM audit_log
+        WHERE tenant_id = :tenant ORDER BY id DESC LIMIT 200""").param("tenant", Caller.current().tenant())
         .query().listOfRows();
   }
 }
