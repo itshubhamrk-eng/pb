@@ -1,0 +1,12 @@
+{
+  "@@locale": "en",
+  "appName": "StaffBook",
+  "loading": "Loading",
+  "retry": "Try again",
+  "nothingHereYet": "Nothing here yet",
+  "errorTitle": "Something went wrong",
+  "offlineTitle": "You are offline",
+  "offlineMessage": "Check your internet connection and try again.",
+  "noPermissionTitle": "No access",
+  "noPermissionMessage": "You do not have permission to see this. Ask the business owner."
+}
