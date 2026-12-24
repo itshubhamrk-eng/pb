@@ -174,7 +174,7 @@ class OtpTest extends TestSupport {
   void onlyOneOfTwoParallelVerifiesSucceeds() throws Exception {
     for (int round = 0; round < 5; round++) {
       String code = sendCode();
-      var statuses = together(() -> verify(MOBILE, code).statusCode());
+      var statuses = together(2, () -> verify(MOBILE, code).statusCode());
       assertEquals(List.of(200, 401), statuses.stream().sorted().toList());
       later(15 * 60);
     }

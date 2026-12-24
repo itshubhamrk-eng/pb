@@ -27,13 +27,17 @@ import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 /**
- * The phone app's tokens. Each logged-in phone is a devices row with one refresh token, replaced on every use. An access
- * token says who, on which phone and in which business; whether that still holds is checked on every request.
+ * The phone app's tokens. Each logged-in phone is a devices row with one refresh token, replaced on every use. The
+ * replaced ones are kept in device_tokens: when one of them comes back late, two parties have been using this phone's
+ * tokens, nobody can tell which is the thief, and the device is logged out for both. An access token says who, on which
+ * phone and in which business; whether that still holds is checked on every request.
  */
 @Service
 public class TokenService {
@@ -45,7 +49,7 @@ public class TokenService {
 
   public record Claims(long userId, Long tenantId, long deviceId) {}
 
-  private record Device(long id, long userId, String current, LocalDateTime rotatedAt, LocalDateTime expiresAt) {}
+  private record Device(long id, long userId, String current, LocalDateTime expiresAt) {}
 
   private final JdbcClient db;
   private final Members members;
@@ -56,13 +60,15 @@ public class TokenService {
   private final MACVerifier verifier;
   private final SecureRandom random = new SecureRandom();
 
-  TokenService(JdbcClient db, Members members, Audit audit, Clock clock, TransactionTemplate transaction,
+  TokenService(JdbcClient db, Members members, Audit audit, Clock clock, PlatformTransactionManager transactions,
       @Value("${app.jwt.secret}") String secret) throws JOSEException {
     this.db = db;
     this.members = members;
     this.audit = audit;
     this.clock = clock;
-    this.transaction = transaction;
+    this.transaction = new TransactionTemplate(transactions);
+    // Without the gap locks of the default level, over which phones refreshing at the same time could deadlock.
+    this.transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     byte[] key = key(secret);
     this.signer = new MACSigner(key);
     this.verifier = new MACVerifier(key);
@@ -85,8 +91,8 @@ public class TokenService {
   public String newDevice(long userId, String deviceName) {
     String token = newToken();
     var key = new GeneratedKeyHolder();
-    db.sql("INSERT INTO devices (user_id, name, token_hash, rotated_at, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-        .params(userId, name(deviceName), hash(token), now(), now().plusDays(REFRESH_DAYS), now()).update(key);
+    db.sql("INSERT INTO devices (user_id, name, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)")
+        .params(userId, name(deviceName), hash(token), now().plusDays(REFRESH_DAYS), now()).update(key);
     audit.platform("login.otp", userId, "device " + key.getKey().longValue());
     return token;
   }
@@ -99,26 +105,34 @@ public class TokenService {
   }
 
   private Optional<Issued> rotate(String refreshToken, Long tenantId) {
-    var id = deviceId(refreshToken);
-    if (id.isEmpty()) return Optional.empty();
-    // Requests with the same token wait for each other here. The row may have changed since it was found.
-    var device = db.sql("SELECT id, user_id, token_hash, rotated_at, expires_at FROM devices WHERE id = ? AND ? IN (token_hash, prev_token_hash) FOR UPDATE")
-        .params(id.get(), hash(refreshToken))
-        .query((r, i) -> new Device(r.getLong(1), r.getLong(2), r.getString(3), r.getObject(4, LocalDateTime.class),
-            r.getObject(5, LocalDateTime.class))).optional().orElse(null);
+    var device = lock(refreshToken).orElse(null);
     if (device == null) return Optional.empty();
-    // A replaced token is fine for a moment: the app may never have received the new one. After that it was copied.
-    boolean reused = !device.current().equals(hash(refreshToken)) && now().isAfter(device.rotatedAt().plusSeconds(RETRY_SECONDS));
-    if (reused || !now().isBefore(device.expiresAt())) {
-      db.sql("DELETE FROM devices WHERE id = ?").param(device.id()).update();
+    if (!now().isBefore(device.expiresAt())) {
+      delete(device);
       return Optional.empty();
+    }
+    if (!device.current().equals(hash(refreshToken))) {
+      var retired = db.sql("SELECT retired_at FROM device_tokens WHERE device_id = ? AND token_hash = ?")
+          .params(device.id(), hash(refreshToken)).query(LocalDateTime.class).optional();
+      if (retired.isEmpty()) return Optional.empty();
+      // Fine for a moment, because the app may never have received the new one. Counted from when this token was
+      // replaced, so that repeating it does not give it more time.
+      if (now().isAfter(retired.get().plusSeconds(RETRY_SECONDS))) {
+        delete(device);
+        audit.platform("login.reuse", device.userId(), "device " + device.id());
+        return Optional.empty();
+      }
     }
     // Before the token is replaced, so that a refusal leaves the app with one that works.
     var membership = tenantId == null ? null : members.find(device.userId(), tenantId).orElseThrow(TokenService::refused);
     if (membership == null && !superAdmin(device.userId())) throw refused();
     String next = newToken();
-    db.sql("UPDATE devices SET prev_token_hash = token_hash, token_hash = ?, rotated_at = ?, expires_at = ? WHERE id = ?")
-        .params(hash(next), now(), now().plusDays(REFRESH_DAYS), device.id()).update();
+    db.sql("DELETE FROM device_tokens WHERE device_id = ? AND retired_at < ?")
+        .params(device.id(), now().minusDays(REFRESH_DAYS)).update();
+    db.sql("INSERT INTO device_tokens (device_id, token_hash, retired_at) VALUES (?, ?, ?)")
+        .params(device.id(), device.current(), now()).update();
+    db.sql("UPDATE devices SET token_hash = ?, expires_at = ? WHERE id = ?")
+        .params(hash(next), now().plusDays(REFRESH_DAYS), device.id()).update();
     return Optional.of(new Issued(sign(device, tenantId), ACCESS_SECONDS, next, tenantId,
         membership == null ? null : membership.tenantName(), membership == null ? Role.SUPER_ADMIN : membership.role()));
   }
@@ -127,14 +141,12 @@ public class TokenService {
     return new ResponseStatusException(HttpStatus.FORBIDDEN, "You do not belong to this business");
   }
 
-  /** Forgets the phone, which ends its access tokens too. Unknown tokens are ignored. */
-  @Transactional
+  /** Forgets the phone, which ends its access tokens too. Any token it ever had will do; unknown ones are ignored. */
   public void logout(String refreshToken) {
-    deviceId(refreshToken).ifPresent(id -> {
-      long user = db.sql("SELECT user_id FROM devices WHERE id = ?").param(id).query(Long.class).single();
-      if (db.sql("DELETE FROM devices WHERE id = ?").param(id).update() == 1)
-        audit.platform("logout.device", user, "device " + id);
-    });
+    transaction.executeWithoutResult(status -> lock(refreshToken).ifPresent(device -> {
+      delete(device);
+      audit.platform("logout.device", device.userId(), "device " + device.id());
+    }));
   }
 
   /** User id, tenant id (nullable) and device id from a valid access token; empty otherwise. */
@@ -166,11 +178,24 @@ public class TokenService {
     return jwt.serialize();
   }
 
-  /** The device that has this token now, or had it before the last replacement. */
-  private Optional<Long> deviceId(String refreshToken) {
+  /**
+   * The device that has or had this token. Requests for the same device wait for each other here, so what is read after
+   * this holds until the transaction ends.
+   */
+  private Optional<Device> lock(String refreshToken) {
     if (refreshToken == null) return Optional.empty();
-    return db.sql("SELECT id FROM devices WHERE token_hash = :hash OR prev_token_hash = :hash")
-        .param("hash", hash(refreshToken)).query(Long.class).optional();
+    return db.sql("""
+        SELECT id FROM devices WHERE token_hash = :hash
+        UNION SELECT device_id FROM device_tokens WHERE token_hash = :hash""")
+        .param("hash", hash(refreshToken)).query(Long.class).optional()
+        .flatMap(id -> db.sql("SELECT id, user_id, token_hash, expires_at FROM devices WHERE id = ? FOR UPDATE").param(id)
+            .query((r, i) -> new Device(r.getLong(1), r.getLong(2), r.getString(3), r.getObject(4, LocalDateTime.class)))
+            .optional());
+  }
+
+  /** Its retired tokens go with it. */
+  private void delete(Device device) {
+    db.sql("DELETE FROM devices WHERE id = ?").param(device.id()).update();
   }
 
   private boolean superAdmin(long userId) {

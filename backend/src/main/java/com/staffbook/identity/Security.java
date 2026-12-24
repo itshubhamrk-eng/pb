@@ -18,6 +18,7 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.intercept.AuthorizationFilter;
+import org.springframework.security.web.authentication.AnonymousAuthenticationFilter;
 import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.security.web.session.DisableEncodeUrlFilter;
@@ -38,7 +39,8 @@ class Security {
         .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
         .logout(l -> l.disable())
         .addFilterBefore((q, s, c) -> c.doFilter(new WithoutSession((HttpServletRequest) q), s), DisableEncodeUrlFilter.class)
-        .addFilterBefore(callers, AuthorizationFilter.class)
+        // Whoever has no caller after this is anonymous, which makes every refusal a 401.
+        .addFilterBefore(callers, AnonymousAuthenticationFilter.class)
         .authorizeHttpRequests(a -> {
           a.requestMatchers("/api/auth/otp/**", "/api/auth/token", "/api/auth/logout").permitAll()
               .requestMatchers("/api/auth/**").authenticated()

@@ -9,6 +9,8 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
@@ -52,17 +54,17 @@ public abstract class TestSupport {
     redis.getConnectionFactory().getConnection().serverCommands().flushDb();
   }
 
-  /** Runs the same call twice at the same moment. */
-  public static <T> List<T> together(Callable<T> call) throws Exception {
-    var gate = new CyclicBarrier(2);
-    try (var threads = Executors.newFixedThreadPool(2)) {
-      Callable<T> both = () -> {
+  /** Runs the same call this many times at the same moment. */
+  public static <T> List<T> together(int times, Callable<T> call) throws Exception {
+    var gate = new CyclicBarrier(times);
+    try (var threads = Executors.newFixedThreadPool(times)) {
+      Callable<T> gated = () -> {
         gate.await(10, TimeUnit.SECONDS);
         return call.call();
       };
-      var first = threads.submit(both);
-      var second = threads.submit(both);
-      return List.of(first.get(), second.get());
+      var answers = new ArrayList<T>();
+      for (var future : threads.invokeAll(Collections.nCopies(times, gated))) answers.add(future.get());
+      return answers;
     }
   }
 

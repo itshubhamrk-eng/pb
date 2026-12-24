@@ -211,22 +211,145 @@ class TokenTest extends TestSupport {
     assertEquals(401, app(thief).status("GET", "/api/home", null));
   }
 
+  /** The device is gone for everyone, and the platform history says so with ids only. */
+  private void assertRevoked(long device, JsonNode thief) throws Exception {
+    assertEquals(0, devices());
+    assertEquals(401, app(thief).status("GET", "/api/home", null));
+    assertEquals(401, token(refresh(thief), a).statusCode());
+    var rows = db.sql("SELECT tenant_id, user_id, username, subject, details FROM audit_log WHERE action = 'login.reuse'").query().listOfRows();
+    assertEquals(1, rows.size());
+    var row = rows.getFirst();
+    assertNull(row.get("tenant_id"));
+    assertEquals(List.of(asha, "user " + asha, "device " + device, ""),
+        List.of(row.get("user_id"), row.get("username"), row.get("subject"), row.get("details")));
+  }
+
+  private long device() {
+    return db.sql("SELECT id FROM devices").query(Long.class).single();
+  }
+
+  @Test
+  void aThiefWhoRotatesTwiceIsNoticed() throws Exception {
+    String stolen = refreshToken(ASHA);
+    long device = device();
+    var thief = ok(token(refresh(ok(token(stolen, a))), a));
+    now = now.plusSeconds(121);
+    assertEquals(200, app(thief).status("GET", "/api/home", null), "not known yet");
+    assertEquals(401, token(stolen, a).statusCode());
+    assertRevoked(device, thief);
+  }
+
+  @Test
+  void aThiefInTheRetryWindowIsNoticed() throws Exception {
+    String previous = refreshToken(ASHA);
+    long device = device();
+    var app = ok(token(previous, a));
+    now = now.plusSeconds(100);
+    var thief = ok(token(refresh(ok(token(previous, a))), a));
+    now = now.plusSeconds(121);
+    assertEquals(401, token(refresh(app), a).statusCode());
+    assertRevoked(device, thief);
+  }
+
+  /** Each retired token has its own two minutes; a retry does not start them again. */
+  @Test
+  void retriesDoNotExtendTheWindow() throws Exception {
+    String old = refreshToken(ASHA);
+    long device = device();
+    ok(token(old, a));
+    now = now.plusSeconds(100);
+    var last = ok(token(old, a));
+    now = now.plusSeconds(21);
+    assertEquals(401, token(old, a).statusCode());
+    assertRevoked(device, last);
+  }
+
+  @Test
+  void twoLostAnswersInARow() throws Exception {
+    String old = refreshToken(ASHA);
+    ok(token(old, a));
+    now = now.plusSeconds(60);
+    ok(token(old, a));
+    now = now.plusSeconds(60);
+    var last = ok(token(old, a));
+    assertEquals(200, app(last).status("GET", "/api/home", null));
+    now = now.plusSeconds(600);
+    ok(token(refresh(last), a));
+    assertEquals(1, devices());
+  }
+
+  @Test
+  void anExpiredDeviceIsNotReportedAsReuse() throws Exception {
+    String old = refreshToken(ASHA);
+    var issued = ok(token(old, a));
+    now = now.plusSeconds(30 * 24 * 3600);
+    assertEquals(401, token(old, a).statusCode());
+    assertEquals(401, token(refresh(issued), a).statusCode());
+    assertEquals(0, db.sql("SELECT COUNT(*) FROM audit_log WHERE action = 'login.reuse'").query(Integer.class).single());
+  }
+
+  @Test
+  void retiredTokensAreKeptForThirtyDays() throws Exception {
+    String first = refreshToken(ASHA);
+    var second = ok(token(first, a));
+    now = now.plusSeconds(20 * 24 * 3600);
+    var third = ok(token(refresh(second), a));
+    now = now.plusSeconds(10 * 24 * 3600);
+    var fourth = ok(token(refresh(third), a));
+    assertEquals(3, retired(), "thirty days exactly is still kept");
+    now = now.plusSeconds(1);
+    var fifth = ok(token(refresh(fourth), a));
+    assertEquals(3, retired(), "the first is gone, the fourth is new");
+    assertEquals(401, token(first, a).statusCode());
+    ok(token(refresh(fifth), a));
+  }
+
+  private int retired() {
+    return db.sql("SELECT COUNT(*) FROM device_tokens").query(Integer.class).single();
+  }
+
   @Test
   void parallelRefresh() throws Exception {
     String refresh = refreshToken(ASHA);
     for (int round = 0; round < 10; round++) {
       String current = refresh;
-      var issued = together(() -> ok(token(current, a)));
+      var issued = together(2 + round % 2, () -> ok(token(current, a)));
       String stored = db.sql("SELECT token_hash FROM devices").query(String.class).single();
-      String later = null;
+      var last = new java.util.ArrayList<String>();
       for (var i : issued) {
         assertEquals(200, app(i).status("GET", "/api/home", null));
-        if (sha256(refresh(i)).equals(stored)) later = refresh(i);
+        if (sha256(refresh(i)).equals(stored)) last.add(refresh(i));
       }
-      assertNotNull(later, "one of the answers holds the current token");
-      refresh = refresh(ok(token(later, a)));
+      assertEquals(1, last.size(), "exactly one answer holds the current token");
+      refresh = refresh(ok(token(last.getFirst(), a)));
     }
     assertEquals(1, devices());
+  }
+
+  /** Different phones do not get in each other's way. */
+  @Test
+  void parallelRefreshOfManyPhones() throws Exception {
+    var tokens = new java.util.concurrent.ConcurrentLinkedQueue<String>();
+    for (int i = 0; i < 6; i++) {
+      tokens.add(refreshToken(ASHA));
+      now = now.plusSeconds(15 * 60);
+    }
+    for (int round = 0; round < 10; round++) {
+      together(6, () -> tokens.add(refresh(ok(token(tokens.remove(), a)))));
+      now = now.plusSeconds(7 * 24 * 3600); // old rows are removed as well
+    }
+    assertEquals(6, devices());
+  }
+
+  @Test
+  void logoutWithAnOldToken() throws Exception {
+    String first = refreshToken(ASHA);
+    var current = ok(token(refresh(ok(token(first, a))), a));
+    now = now.plusSeconds(600);
+    assertEquals(204, new Client().status("POST", "/api/auth/logout", "{\"refreshToken\":\"" + first + "\"}"));
+    assertEquals(401, app(current).status("GET", "/api/home", null));
+    assertEquals(401, token(refresh(current), a).statusCode());
+    assertEquals(0, devices());
   }
 
   @Test
@@ -358,10 +481,7 @@ class TokenTest extends TestSupport {
     assertTrue(app(issued).send("GET", "/api/home", null).headers().allValues("set-cookie").isEmpty());
 
     var web = webOwner();
-    var forged = java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://127.0.0.1:" + port + "/api/staff"))
-        .header("Content-Type", "application/json").POST(java.net.http.HttpRequest.BodyPublishers.ofString(NEW_STAFF)).build();
-    var browser = java.net.http.HttpClient.newBuilder().cookieHandler(web.cookies).build();
-    assertEquals(403, browser.send(forged, HttpResponse.BodyHandlers.ofString()).statusCode(), "no CSRF header");
+    assertEquals(403, forged(web, "/api/staff", NEW_STAFF, null), "no CSRF header");
     assertEquals(200, web.status("GET", "/api/home", null));
 
     // Both: the cookie counts for nothing.
@@ -376,6 +496,25 @@ class TokenTest extends TestSupport {
     assertEquals(before, sessions(), "no session was read or made");
     web.authorization = null;
     assertEquals(200, web.status("GET", "/api/home", null), "the session is still there");
+  }
+
+  /** A POST with the browser's cookies but without the CSRF header, as another site could make it send. */
+  private int forged(Client web, String path, String body, String authorization) throws Exception {
+    var request = java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://127.0.0.1:" + port + path))
+        .header("Content-Type", "application/json").POST(java.net.http.HttpRequest.BodyPublishers.ofString(body));
+    if (authorization != null) request.header("Authorization", authorization);
+    var browser = java.net.http.HttpClient.newBuilder().cookieHandler(web.cookies).build();
+    return browser.send(request.build(), HttpResponse.BodyHandlers.ofString()).statusCode();
+  }
+
+  @Test
+  void aJunkTokenDoesNotSwitchCsrfOff() throws Exception {
+    var web = webOwner();
+    long id = ok(web.send("POST", "/api/staff", NEW_STAFF)).get("id").asLong();
+    String before = db.sql("SELECT * FROM staff").query().singleRow().toString();
+    assertEquals(401, forged(web, "/api/staff/" + id + "/deactivate", "{}", "Bearer x"));
+    assertEquals(before, db.sql("SELECT * FROM staff").query().singleRow().toString());
+    assertEquals(200, web.status("POST", "/api/staff/" + id + "/deactivate", "{}"), "the control");
   }
 
   /** Every web session as Redis holds it, with the time it was last used. */
@@ -394,6 +533,10 @@ class TokenTest extends TestSupport {
     assertEquals(403, client.status("GET", "/api/session", null));
     for (String path : new String[] {"/api/setup", "/api/login", "/api/logout"})
       assertEquals(403, client.status("POST", path, credentials), path);
+    var junk = new Client().bearer("x");
+    assertEquals(401, junk.status("GET", "/api/session", null));
+    for (String path : new String[] {"/api/setup", "/api/login", "/api/logout"})
+      assertEquals(401, junk.status("POST", path, credentials), path);
     assertEquals(0, db.sql("SELECT COUNT(*) FROM tenants WHERE web_login").query(Integer.class).single());
   }
 
