@@ -1,5 +1,31 @@
 # StaffBook: solution plan
 
+## Current plan: many businesses, with a mobile app (from 24 December 2026)
+
+StaffBook is now being turned into a product for many businesses. This replaces the "your business only" decision in
+section 2 below. The rest of this document is the earlier single-business plan, kept for reference.
+
+- Design: `docs/superpowers/specs/2026-12-24-multi-tenant-staffbook-design.md`
+- Phase 1 work plan: `docs/superpowers/plans/2026-12-24-phase-1-tenancy-otp-app-shell.md`
+- Run steps: the "Mobile app" section of `README.md`
+
+| Phase | Contents | State |
+|---|---|---|
+| 1. Foundation | Setup, database, OTP login, roles, separation of businesses, app theme and empty home screens | Done; tried on an Android emulator |
+| 2. Super admin | Businesses, plans, subscriptions, payments, PIN, audit log; subscription rules enforced by the server | Upcoming |
+| 3. Owner | Branches with location, shifts, staff, managers; plan limits | Upcoming |
+| 4. Attendance | Attendance, offline sync, leave | Upcoming |
+| 5. Salary | Salary, advances, payslips; PF, ESI and payout files as options | Upcoming |
+| 6. Extras | Reports, notifications, shop phone mode, Hindi and Marathi | Upcoming |
+| 7. Release | Security review, tests, deployment guide; retiring the web app once the phone app covers it, after your confirmation | Upcoming |
+
+Still open from phase 1: no SMS provider (codes appear in the server window), not tried on a real phone or a real
+server, and the existing web business cannot be opened from the phone app yet.
+
+---
+
+## Earlier plan (single business)
+
 Date: 21 December 2026. Status: draft for your approval. Nothing in it is built unless marked "exists".
 
 ## 1. Goal
