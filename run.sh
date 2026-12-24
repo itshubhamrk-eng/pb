@@ -22,6 +22,17 @@ export DB_PASSWORD REDIS_PASSWORD DB_PORT REDIS_PORT BACKUP_PASSPHRASE OTP_SECRE
 export OFFSITE_DIR="${OFFSITE_DIR:-}" SELFIE_DIR="$DATA/selfies"
 export BACKUP_DIR="$DATA/backups" MYSQLDUMP="$MYSQL_HOME/bin/mysqldump"
 
+# A wrong number of mobiles is said at once, before anything is started or built.
+usage() {
+  echo "Usage: ./run.sh $1"
+  echo "Put quotes around a number typed with spaces, for example: ./run.sh super-admin \"+91 90000 00001\""
+  exit 1
+}
+case "${1:-}" in
+  super-admin) [ $# -eq 2 ] || usage "super-admin <mobile>" ;;
+  demo) [ $# -eq 4 ] || usage "demo <owner-mobile> <manager-mobile> <staff-mobile>" ;;
+esac
+
 running() { [ -f "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null; }
 
 services() {
@@ -82,7 +93,8 @@ case "${1:-start}" in
     [ "$1" = demo ] && MAIN=com.staffbook.identity.DemoCommand || MAIN=com.staffbook.identity.SuperAdminCommand
     cd backend; shift; exec java -cp target/staffbook.jar -Dloader.main=$MAIN org.springframework.boot.loader.launch.PropertiesLauncher "$@" ;;
   owner-password|decrypt-backup)
-    services; cd backend; [ -f target/staffbook.jar ] || mvn -q -DskipTests package
+    services; [ -f backend/target/staffbook.jar ] || package
+    cd backend
     [ "$1" = owner-password ] && MAIN=com.staffbook.identity.OwnerPassword || MAIN=com.staffbook.admin.DecryptBackup
     shift; exec java -cp target/staffbook.jar -Dloader.main=$MAIN org.springframework.boot.loader.launch.PropertiesLauncher "$@" ;;
   stop) for f in "$DATA/redis.pid" "$DATA/mysql.pid"; do running "$f" && kill "$(cat "$f")" || true; done ;;

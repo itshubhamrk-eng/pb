@@ -4,6 +4,8 @@ import com.staffbook.tenancy.Role;
 import java.io.PrintStream;
 import java.time.Clock;
 import java.time.LocalDate;
+import java.util.Locale;
+import java.util.Optional;
 import java.util.Set;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
@@ -44,6 +46,11 @@ public final class DemoCommand {
         staff = Commands.mobile(staffMobile);
     if (owner.equals(manager) || owner.equals(staff) || manager.equals(staff))
       throw new IllegalArgumentException("Use three different mobile numbers");
+    // Before anything is written: the line at the end must not name a role that was not given.
+    keepsRole(owner, "Demo Traders", Role.OWNER);
+    keepsRole(owner, "Demo Textiles", Role.OWNER);
+    keepsRole(manager, "Demo Traders", Role.MANAGER);
+    keepsRole(staff, "Demo Traders", Role.STAFF);
     long traders = business("Demo Traders"), textiles = business("Demo Textiles");
     long ownerId = Commands.user(db, clock, owner, "Demo Owner");
     for (long tenant : new long[] {traders, textiles}) {
@@ -56,10 +63,25 @@ public final class DemoCommand {
         + ", staff " + Commands.masked(staff));
   }
 
+  /** Refuses a number that is already in this demo business in another role. */
+  private void keepsRole(String mobile, String business, Role wanted) {
+    var user = db.sql("SELECT id FROM users WHERE mobile = ?").param(mobile).query(Long.class).optional();
+    var tenant = find(business);
+    if (user.isEmpty() || tenant.isEmpty()) return;
+    members.find(user.get(), tenant.get()).filter(m -> m.role() != wanted).ifPresent(m -> {
+      throw new IllegalStateException(Commands.masked(mobile) + " is already " + m.role().name().toLowerCase(Locale.ROOT)
+          + " in " + business + ". Use the same numbers as before.");
+    });
+  }
+
   /** Never the web business, whatever it is called. */
-  private long business(String name) {
+  private Optional<Long> find(String name) {
     return db.sql("SELECT id FROM tenants WHERE name = ? AND NOT web_login ORDER BY id LIMIT 1").param(name)
-        .query(Long.class).optional().orElseGet(() -> insert(
+        .query(Long.class).optional();
+  }
+
+  private long business(String name) {
+    return find(name).orElseGet(() -> insert(
             "INSERT INTO tenants (name, web_login, created_at) VALUES (?, FALSE, ?)", name, Commands.utc(clock)));
   }
 

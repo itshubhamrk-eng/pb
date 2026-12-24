@@ -94,6 +94,32 @@ class CommandTest extends TestSupport {
     assertEquals(line + line, printed.toString());
   }
 
+  /** Runs demo with these numbers after demo(OWNER, MANAGER, STAFF) and expects it to change nothing. */
+  private void refusesAfterTheFirstRun(String message, String owner, String manager, String staff) {
+    demo("dev").run(OWNER, MANAGER, STAFF);
+    String everything = "SELECT CONCAT_WS(' ', id, tenant_id, user_id, role, staff_id) FROM memberships ORDER BY id";
+    var memberships = rows(everything);
+    var before = counts();
+    printed.reset();
+    var refused = assertThrows(IllegalStateException.class, () -> demo("dev").run(owner, manager, staff));
+    assertEquals(message, refused.getMessage());
+    assertEquals(before, counts());
+    assertEquals(memberships, rows(everything));
+    assertEquals("", printed.toString());
+  }
+
+  @Test
+  void demoRefusesSwappedNumbers() {
+    refusesAfterTheFirstRun("******0003 is already staff in Demo Traders. Use the same numbers as before.",
+        OWNER, STAFF, MANAGER);
+  }
+
+  @Test
+  void demoRefusesAManagerAsOwnerBeforeWritingAnything() {
+    refusesAfterTheFirstRun("******0002 is already manager in Demo Traders. Use the same numbers as before.",
+        MANAGER, OWNER, "9000000004");
+  }
+
   @Test
   void demoKeepsAnExistingPerson() {
     superAdmin().run(OWNER);
