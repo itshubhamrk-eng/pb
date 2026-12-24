@@ -2,6 +2,11 @@
   "@@locale": "en",
   "appName": "StaffBook",
   "loading": "Loading",
+  "buttonBusy": "{label}, loading",
+  "@buttonBusy": {
+    "description": "Screen reader label of a button that is working",
+    "placeholders": { "label": { "type": "String" } }
+  },
   "retry": "Try again",
   "nothingHereYet": "Nothing here yet",
   "errorTitle": "Something went wrong",

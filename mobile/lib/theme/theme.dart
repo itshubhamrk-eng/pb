@@ -53,10 +53,20 @@ TextStyle _style(
   color: color,
 );
 
-/// title = titleLarge, section = titleMedium, body = bodyLarge,
-/// caption = bodySmall, key number = headlineMedium.
+/// The type scale. Every slot is set, so built-in widgets stay on it:
+///
+/// - key number 28: display*, headlineLarge, headlineMedium
+/// - title 22 (screen and dialog titles): headlineSmall, titleLarge
+/// - section 18: titleMedium
+/// - body 16: titleSmall, bodyLarge, bodyMedium, labelLarge (buttons)
+/// - caption 13: bodySmall, labelMedium, labelSmall
 final _textTheme = TextTheme(
+  displayLarge: _style(28, FontWeight.w700),
+  displayMedium: _style(28, FontWeight.w700),
+  displaySmall: _style(28, FontWeight.w700),
+  headlineLarge: _style(28, FontWeight.w700),
   headlineMedium: _style(28, FontWeight.w700),
+  headlineSmall: _style(22, FontWeight.w600),
   titleLarge: _style(22, FontWeight.w600),
   titleMedium: _style(18, FontWeight.w600),
   titleSmall: _style(16, FontWeight.w600),
@@ -105,7 +115,19 @@ ThemeData buildTheme() => ThemeData(
     surfaceTintColor: Colors.transparent,
     elevation: 0,
     scrolledUnderElevation: 0,
-    titleTextStyle: _textTheme.titleMedium,
+    titleTextStyle: _textTheme.titleLarge,
+  ),
+  dialogTheme: DialogThemeData(
+    titleTextStyle: _textTheme.titleLarge,
+    contentTextStyle: _textTheme.bodyLarge,
+  ),
+  snackBarTheme: SnackBarThemeData(
+    contentTextStyle: _textTheme.bodyLarge!.copyWith(color: AppColors.surface),
+  ),
+  listTileTheme: ListTileThemeData(
+    titleTextStyle: _textTheme.bodyLarge,
+    subtitleTextStyle: _textTheme.bodySmall,
+    leadingAndTrailingTextStyle: _textTheme.labelMedium,
   ),
   cardTheme: CardThemeData(
     color: AppColors.surface,

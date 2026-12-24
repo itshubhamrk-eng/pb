@@ -106,6 +106,12 @@ abstract class AppLocalizations {
   /// **'Loading'**
   String get loading;
 
+  /// Screen reader label of a button that is working
+  ///
+  /// In en, this message translates to:
+  /// **'{label}, loading'**
+  String buttonBusy(String label);
+
   /// No description provided for @retry.
   ///
   /// In en, this message translates to:

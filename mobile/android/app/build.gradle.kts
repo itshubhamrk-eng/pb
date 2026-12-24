@@ -31,7 +31,6 @@ android {
     buildTypes {
         release {
             // Release builds are signed with the debug key until a release keystore exists.
-            // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")
         }
     }

@@ -25,8 +25,7 @@ class PrimaryButton extends StatelessWidget {
               dimension: 20,
               child: CircularProgressIndicator(
                 strokeWidth: 2,
-                semanticsLabel:
-                    '$label, ${AppLocalizations.of(context).loading}',
+                semanticsLabel: AppLocalizations.of(context).buttonBusy(label),
               ),
             )
           : Text(label, textAlign: TextAlign.center),
