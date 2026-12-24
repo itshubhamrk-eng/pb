@@ -14,8 +14,11 @@ if [ ! -f "$DATA/env" ]; then
     "$(openssl rand -hex 16)" "$(openssl rand -hex 16)" "$(openssl rand -hex 16)" > "$DATA/env")
 fi
 grep -q BACKUP_PASSPHRASE "$DATA/env" || printf 'BACKUP_PASSPHRASE=%s\n' "$(openssl rand -hex 24)" >> "$DATA/env"
+for name in OTP_SECRET JWT_SECRET; do
+  grep -q "^$name=" "$DATA/env" || printf '%s=%s\n' "$name" "$(openssl rand -base64 32)" >> "$DATA/env"
+done
 . "$DATA/env"
-export DB_PASSWORD REDIS_PASSWORD DB_PORT REDIS_PORT BACKUP_PASSPHRASE
+export DB_PASSWORD REDIS_PASSWORD DB_PORT REDIS_PORT BACKUP_PASSPHRASE OTP_SECRET JWT_SECRET
 export OFFSITE_DIR="${OFFSITE_DIR:-}" SELFIE_DIR="$DATA/selfies"
 export BACKUP_DIR="$DATA/backups" MYSQLDUMP="$MYSQL_HOME/bin/mysqldump"
 

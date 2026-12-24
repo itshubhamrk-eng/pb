@@ -1,0 +1,93 @@
+package com.staffbook;
+
+import java.net.CookieManager;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import org.junit.jupiter.api.BeforeEach;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.jdbc.core.simple.JdbcClient;
+
+/** A running server against the throwaway test database that run.sh creates, with a clock the test sets. */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+    properties = {"spring.datasource.url=" + TestSupport.DATABASE_URL, "spring.data.redis.database=1",
+        "app.backup.dir=target/test-backups", "app.selfie.dir=target/test-selfies", "app.mode=dev"})
+@Import(TestClock.class)
+public abstract class TestSupport {
+  public static final String DATABASE_URL =
+      "jdbc:mysql://127.0.0.1:${DB_PORT:33307}/staffbook_test?allowPublicKeyRetrieval=true";
+  public static final ZoneId ZONE = ZoneId.of("Asia/Kolkata");
+  public static final LocalDate TODAY = LocalDate.of(2026, 12, 21); // a Monday
+  public static Instant now;
+
+  public static void time(int hour, int minute) {
+    now = TODAY.atTime(hour, minute).atZone(ZONE).toInstant();
+  }
+
+  @LocalServerPort protected int port;
+  @Autowired protected JdbcClient db;
+  @Autowired protected StringRedisTemplate redis;
+
+  @BeforeEach
+  void clean() {
+    time(9, 30);
+    for (String t : new String[] {"memberships", "devices", "users", "staff", "branch", "shift", "holiday", "settings", "audit_log", "tenants"}) db.sql("DELETE FROM " + t).update();
+    redis.getConnectionFactory().getConnection().serverCommands().flushDb();
+  }
+
+  /** An HTTP client that keeps cookies and sends the CSRF token back, like the browser. */
+  public class Client {
+    public final CookieManager cookies = new CookieManager();
+    final HttpClient http = HttpClient.newBuilder().cookieHandler(cookies).build();
+
+    public HttpResponse<String> send(String method, String path, String body) throws Exception {
+      var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+          .header("Content-Type", "application/json")
+          .method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body));
+      cookies.getCookieStore().getCookies().stream().filter(c -> c.getName().equals("XSRF-TOKEN"))
+          .forEach(c -> request.header("X-XSRF-TOKEN", c.getValue()));
+      return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    public int status(String method, String path, String body) throws Exception {
+      return send(method, path, body).statusCode();
+    }
+
+    public Client open() throws Exception {
+      send("GET", "/api/session", null);
+      return this;
+    }
+
+    public int login(String path, String name, String password) throws Exception {
+      int status = status("POST", path, "{\"username\":\"" + name + "\",\"password\":\"" + password + "\"}");
+      send("GET", "/api/session", null);
+      return status;
+    }
+  }
+}
+
+/** Lets a test say what time it is. Not nested, so that Spring takes it only through the import above. */
+@TestConfiguration
+class TestClock {
+  @Bean
+  @Primary
+  Clock testClock() {
+    return new Clock() {
+      public ZoneId getZone() { return TestSupport.ZONE; }
+      public Clock withZone(ZoneId zone) { return this; }
+      public Instant instant() { return TestSupport.now; }
+    };
+  }
+}

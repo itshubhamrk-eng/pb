@@ -3,9 +3,11 @@ package com.staffbook.identity;
 import com.staffbook.tenancy.CallerFilter;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.userdetails.User;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
@@ -17,7 +19,24 @@ import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 
 @Configuration
 class Security {
+  /**
+   * The phone app's login endpoints: no session, and so no CSRF token, because nothing here trusts a cookie the browser
+   * sends by itself.
+   */
   @Bean
+  @Order(1)
+  SecurityFilterChain apiAuthChain(HttpSecurity http) throws Exception {
+    return http
+        .securityMatcher("/api/auth/**")
+        .csrf(c -> c.disable())
+        .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+        .logout(l -> l.disable())
+        .authorizeHttpRequests(a -> a.anyRequest().permitAll())
+        .build();
+  }
+
+  @Bean
+  @Order(2)
   SecurityFilterChain chain(HttpSecurity http, JdbcClient db, Members members, WebSetup web) throws Exception {
     return http
         .csrf(c -> c.spa())

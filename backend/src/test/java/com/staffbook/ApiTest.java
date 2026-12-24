@@ -2,97 +2,13 @@ package com.staffbook;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import java.net.CookieManager;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.time.Clock;
-import java.time.Instant;
-import java.time.ZoneId;
-import java.time.ZoneOffset;
-import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.Base64;
-import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Primary;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.jdbc.core.simple.JdbcClient;
 
-/** Runs against the throwaway test database that run.sh creates. */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-    properties = {"spring.datasource.url=jdbc:mysql://127.0.0.1:${DB_PORT:33307}/staffbook_test?allowPublicKeyRetrieval=true",
-        "spring.data.redis.database=1", "app.backup.dir=target/test-backups", "app.selfie.dir=target/test-selfies"})
-class ApiTest {
+class ApiTest extends TestSupport {
   static final String PASSWORD = "test-only-password";
-  static final ZoneId ZONE = ZoneId.of("Asia/Kolkata");
-  static Instant now;
-
-  /** Lets a test say what time it is. */
-  @TestConfiguration
-  static class TestClock {
-    @Bean
-    @Primary
-    Clock testClock() {
-      return new Clock() {
-        public ZoneId getZone() { return ZONE; }
-        public Clock withZone(ZoneId zone) { return this; }
-        public Instant instant() { return now; }
-      };
-    }
-  }
-
-  static final LocalDate TODAY = LocalDate.of(2026, 12, 21); // a Monday
-
-  static void time(int hour, int minute) {
-    now = TODAY.atTime(hour, minute).atZone(ZONE).toInstant();
-  }
-
-  @LocalServerPort int port;
-  @Autowired JdbcClient db;
-  @Autowired StringRedisTemplate redis;
-
-  @BeforeEach
-  void clean() {
-    time(9, 30);
-    for (String t : new String[] {"memberships", "devices", "users", "staff", "branch", "shift", "holiday", "settings", "audit_log", "tenants"}) db.sql("DELETE FROM " + t).update();
-    redis.getConnectionFactory().getConnection().serverCommands().flushDb();
-  }
-
-  class Client {
-    final CookieManager cookies = new CookieManager();
-    final HttpClient http = HttpClient.newBuilder().cookieHandler(cookies).build();
-
-    HttpResponse<String> send(String method, String path, String body) throws Exception {
-      var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
-          .header("Content-Type", "application/json")
-          .method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body));
-      cookies.getCookieStore().getCookies().stream().filter(c -> c.getName().equals("XSRF-TOKEN"))
-          .forEach(c -> request.header("X-XSRF-TOKEN", c.getValue()));
-      return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
-    }
-
-    int status(String method, String path, String body) throws Exception {
-      return send(method, path, body).statusCode();
-    }
-
-    Client open() throws Exception {
-      send("GET", "/api/session", null);
-      return this;
-    }
-
-    int login(String path, String name, String password) throws Exception {
-      int status = status("POST", path, "{\"username\":\"" + name + "\",\"password\":\"" + password + "\"}");
-      send("GET", "/api/session", null);
-      return status;
-    }
-  }
 
   private String role(String username) {
     return db.sql("SELECT m.role FROM memberships m JOIN users u ON u.id = m.user_id WHERE u.username = ?")
