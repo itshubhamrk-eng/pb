@@ -12,7 +12,7 @@ import org.springframework.stereotype.Component;
 
 /** Hourly and daily dumps of the whole database, kept on the server. */
 @Component
-class BackupController {
+class BackupJob {
   private final Path dir;
   private final String mysqldump;
   private final String url;
@@ -20,7 +20,7 @@ class BackupController {
   private final Path offsite;
   private final String passphrase;
 
-  BackupController(@Value("${app.backup.dir}") Path dir, @Value("${app.backup.mysqldump}") String mysqldump,
+  BackupJob(@Value("${app.backup.dir}") Path dir, @Value("${app.backup.mysqldump}") String mysqldump,
       @Value("${spring.datasource.url}") String url, @Value("${spring.datasource.password}") String password,
       @Value("${app.backup.offsite}") String offsite, @Value("${app.backup.passphrase}") String passphrase) {
     this.offsite = offsite.isBlank() ? null : Path.of(offsite);

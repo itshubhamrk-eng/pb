@@ -496,6 +496,9 @@ class ApiTest {
     assertTrue(owner.send("GET", "/api/audit", null).body().contains("staff.deactivated"));
     assertFalse(owner.send("GET", "/api/audit", null).body().contains(PASSWORD));
 
+    assertEquals(404, owner.status("GET", "/api/backup", null), "no whole-database download from the web app");
+    assertEquals(404, owner.status("POST", "/api/restore", "{}"), "no restore from the web app");
+
     var owner2 = new Client().open();
     assertEquals(200, owner2.login("/api/login", "owner", PASSWORD));
     assertEquals(400, owner.status("POST", "/api/password", "{\"current\":\"wrong-password\",\"next\":\"another-test-password\"}"));

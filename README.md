@@ -33,12 +33,21 @@ Needs Java 21, Maven, Node, MySQL 8.4 and Redis (`MYSQL_HOME` if MySQL is not th
 ## Notes
 
 - MySQL runs on port 33307 and Redis on 63800, both only on this computer. Data and generated passwords are in `data/`.
-- `data/backups/` holds SQL dumps: hourly (last 48) and daily (last 30), taken while the app runs.
-  To restore one, stop the app, keep MySQL running and load the file into the `staffbook` database with the `mysql` client.
-- Off-site backup: start with `OFFSITE_DIR=/path/to/another/drive ./run.sh start`. Each day's dump is copied there,
-  encrypted with `BACKUP_PASSPHRASE` from `data/env`. Keep a copy of that passphrase somewhere else: without it the
-  copies cannot be opened.
 - `old-node/` is the earlier Node version, no longer used.
+
+## Backups
+
+Backups are made on the computer that runs the app. The web app has no backup download or restore.
+
+- While the app runs, it dumps the whole database to `data/backups/` every hour: hourly files (last 48 kept) and
+  daily files (last 30 kept). Selfies are not in these dumps.
+- Off-site copy: start with `OFFSITE_DIR=/path/to/another/drive ./run.sh start`. The day's dump is copied there as
+  `day-<date>.sql.enc` (last 30 kept), encrypted with `BACKUP_PASSPHRASE` from `data/env`. Keep a copy of that
+  passphrase somewhere else: without it the copies cannot be opened.
+- To open an off-site copy: `./run.sh decrypt-backup <file.enc> <out.sql>`. Give full paths (the command runs inside
+  `backend/`). On another computer, first set `BACKUP_PASSPHRASE` in `data/env` to the saved one.
+- To restore a dump, stop the app, keep MySQL running and load the `.sql` file into the `staffbook` database with the
+  `mysql` client.
 
 ## Going live
 
