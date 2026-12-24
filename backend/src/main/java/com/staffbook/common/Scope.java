@@ -1,5 +1,7 @@
 package com.staffbook.common;
 
+import com.staffbook.identity.WebSetup;
+import com.staffbook.tenancy.Role;
 import java.util.List;
 import java.util.Objects;
 import org.springframework.http.HttpStatus;
@@ -11,24 +13,24 @@ import org.springframework.web.server.ResponseStatusException;
 @Component
 public class Scope {
   private final Store store;
+  private final WebSetup web;
 
-  Scope(Store store) {
+  Scope(Store store, WebSetup web) {
     this.store = store;
+    this.web = web;
   }
 
   /** The staff record behind a staff login, read each time so a removed login stops working at once. */
   public Store.Staff self(Authentication auth) {
-    long id = store.db.sql("SELECT staff_id FROM users WHERE username = ? AND role = 'STAFF'").param(auth.getName())
-        .query(Long.class).optional().orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Log in again"));
+    long id = web.membership(auth.getName()).map(m -> m.staffId())
+        .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Log in again"));
     return store.staff(id);
   }
 
   /** Null for the owner. */
   private Store.Staff manager(Authentication auth) {
     if (auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_OWNER"))) return null;
-    int manager = store.db.sql("SELECT COUNT(*) FROM users WHERE username = ? AND manager").param(auth.getName())
-        .query(Integer.class).single();
-    if (manager == 0) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Not allowed");
+    if (web.membership(auth.getName()).filter(m -> m.role() == Role.MANAGER).isEmpty()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Not allowed");
     return self(auth);
   }
 

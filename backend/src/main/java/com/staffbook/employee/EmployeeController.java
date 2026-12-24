@@ -6,7 +6,10 @@ import static com.staffbook.common.Errors.conflict;
 import com.staffbook.common.Audit;
 import com.staffbook.common.Store;
 import com.staffbook.identity.AuthController;
+import com.staffbook.identity.Members;
+import com.staffbook.identity.WebSetup;
 import com.staffbook.payroll.PayrollService;
+import com.staffbook.tenancy.Role;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.time.Clock;
@@ -14,6 +17,8 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -52,8 +57,13 @@ class EmployeeController {
   private final PasswordEncoder encoder;
   private final Audit audit;
   private final Clock clock;
+  private final WebSetup web;
+  private final Members members;
 
-  EmployeeController(Store store, PayrollService payroll, PasswordEncoder encoder, Audit audit, Clock clock) {
+  EmployeeController(Store store, PayrollService payroll, PasswordEncoder encoder, Audit audit, Clock clock, WebSetup web,
+      Members members) {
+    this.web = web;
+    this.members = members;
     this.store = store;
     this.payroll = payroll;
     this.encoder = encoder;
@@ -65,6 +75,20 @@ class EmployeeController {
     return value == null ? "" : value.trim();
   }
 
+  private long tenant() {
+    return web.webTenantId().orElseThrow();
+  }
+
+  /** The membership of this staff member's login, if they have one. */
+  private Optional<Members.Membership> login(long staffId) {
+    return members.ofStaff(tenant(), staffId);
+  }
+
+  /** A manager's branch is the one on their staff record. */
+  private void manages(Members.Membership m, Long branchId) {
+    members.setBranches(m.id(), m.tenantId(), branchId == null ? Set.of() : Set.of(branchId));
+  }
+
   private void save(long id, Details d) {
     if (d.shiftId() != null && store.shifts().stream().noneMatch(s -> s.id() == d.shiftId())) throw bad("Unknown shift");
     if (d.branchId() != null && store.branches().stream().noneMatch(b -> b.id() == d.branchId())) throw bad("Unknown branch");
@@ -73,6 +97,7 @@ class EmployeeController {
           emergency_phone = ?, shift_id = ?, branch_id = ? WHERE id = ?""")
         .params(d.name().trim(), d.job().trim(), text(d.phone()), text(d.address()), d.joiningDate(),
             text(d.emergencyName()), text(d.emergencyPhone()), d.shiftId(), d.branchId(), id).update();
+    login(id).filter(m -> m.role() == Role.MANAGER).ifPresent(m -> manages(m, d.branchId()));
     store.changed();
   }
 
@@ -110,9 +135,10 @@ class EmployeeController {
         WHERE staff_id = ? ORDER BY effective_month DESC""").param(id).query().listOfRows());
     out.put("consentAt", store.db.sql("SELECT DATE_FORMAT(consent_at, '%Y-%m-%d') FROM staff WHERE id = ?").param(id)
         .query(String.class).optional().orElse(null));
-    out.put("manager", manager(id));
-    out.put("username", store.db.sql("SELECT username FROM users WHERE staff_id = ?").param(id)
-        .query(String.class).optional().orElse(null));
+    var login = login(id);
+    out.put("manager", login.filter(m -> m.role() == Role.MANAGER).isPresent());
+    out.put("username", login.flatMap(m -> store.db.sql("SELECT username FROM users WHERE id = ?").param(m.userId())
+        .query(String.class).optional()).orElse(null));
     return out;
   }
 
@@ -160,7 +186,7 @@ class EmployeeController {
     if (day.isAfter(LocalDate.now(clock))) throw bad("Exit date is in the future");
     if (staff.joiningDate() != null && day.isBefore(staff.joiningDate())) throw bad("Exit date is before joining date");
     store.db.sql("UPDATE staff SET active = FALSE, exit_date = ? WHERE id = ?").params(day, id).update();
-    store.db.sql("DELETE FROM users WHERE staff_id = ?").param(id).update();
+    login(id).ifPresent(m -> members.remove(m.tenantId(), m.userId()));
     store.changed();
     audit.log("staff.deactivated", staff.name(), "exit date " + day);
   }
@@ -198,20 +224,19 @@ class EmployeeController {
     audit.log("payroll-details.changed", staff.name(), "PF " + (d.pf() ? "on" : "off") + ", ESI " + (d.esi() ? "on" : "off"));
   }
 
-  private boolean manager(long id) {
-    return store.db.sql("SELECT manager FROM users WHERE staff_id = ?").param(id).query(Boolean.class).optional().orElse(false);
-  }
-
   /**
    * A manager approves check-ins and leave and edits attendance for the others in their branch, and sees no salaries.
    * The change ends their open sessions, so it applies from their next login.
    */
   @PutMapping("/{id}/manager")
+  @Transactional
   void manager(@PathVariable long id, @RequestBody Manager m) {
     var staff = store.staff(id);
-    int changed = store.db.sql("UPDATE users SET manager = ?, stamp = ? WHERE staff_id = ?")
-        .params(m.manager(), ThreadLocalRandom.current().nextLong(), id).update();
-    if (changed == 0) throw bad("Give this person a login first");
+    var login = login(id).orElseThrow(() -> bad("Give this person a login first"));
+    members.setRole(login.id(), m.manager() ? Role.MANAGER : Role.STAFF);
+    manages(login, m.manager() ? staff.branchId() : null);
+    store.db.sql("UPDATE users SET stamp = ? WHERE id = ?")
+        .params(ThreadLocalRandom.current().nextLong(), login.userId()).update();
     audit.log(m.manager() ? "manager.set" : "manager.removed", staff.name(), "");
   }
 
@@ -222,13 +247,19 @@ class EmployeeController {
     var staff = store.staff(id);
     if (!staff.active()) throw bad("This person has left");
     c.check();
-    int taken = store.db.sql("SELECT COUNT(*) FROM users WHERE username = ? AND (staff_id IS NULL OR staff_id <> ?)")
-        .params(c.name(), id).query(Integer.class).single();
+    var login = login(id);
+    int taken = store.db.sql("SELECT COUNT(*) FROM users WHERE username = ? AND id <> ?")
+        .params(c.name(), login.map(Members.Membership::userId).orElse(0L)).query(Integer.class).single();
     if (taken > 0) throw bad("Username is taken");
-    boolean manager = manager(id);
-    store.db.sql("DELETE FROM users WHERE staff_id = ?").param(id).update();
-    store.db.sql("INSERT INTO users (username, password_hash, role, staff_id, stamp, manager) VALUES (?, ?, 'STAFF', ?, ?, ?)")
-        .params(c.name(), encoder.encode(c.password()), id, ThreadLocalRandom.current().nextLong(), manager).update();
+    String hash = encoder.encode(c.password());
+    long stamp = ThreadLocalRandom.current().nextLong(); // ends the sessions of the login being replaced
+    if (login.isPresent()) {
+      // The same person, so their membership and role stay. The name follows the username until they have a mobile number.
+      store.db.sql("UPDATE users SET username = ?, name = IF(mobile IS NULL, ?, name), password_hash = ?, stamp = ? WHERE id = ?")
+          .params(c.name(), c.name(), hash, stamp, login.get().userId()).update();
+    } else {
+      members.add(tenant(), web.addUser(c.name(), hash, stamp), Role.STAFF, id);
+    }
     audit.log("login.set", staff.name(), "username " + c.name());
   }
 }

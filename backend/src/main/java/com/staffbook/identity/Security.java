@@ -1,5 +1,6 @@
 package com.staffbook.identity;
 
+import com.staffbook.tenancy.Role;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpStatus;
@@ -40,10 +41,18 @@ class Security {
   }
 
   @Bean
-  UserDetailsService users(JdbcClient db) {
-    return name -> db.sql("SELECT username, password_hash, role, manager FROM users WHERE username = ?").param(name)
-        .query((r, i) -> User.withUsername(r.getString(1)).password(r.getString(2))
-            .roles(r.getBoolean(4) ? new String[] {r.getString(3), "MANAGER"} : new String[] {r.getString(3)}).build())
-        .optional().orElseThrow(() -> new UsernameNotFoundException(name));
+  UserDetailsService users(JdbcClient db, WebSetup web) {
+    return name -> {
+      var membership = web.membership(name).orElseThrow(() -> new UsernameNotFoundException(name));
+      return db.sql("SELECT username, password_hash FROM users WHERE id = ? AND password_hash IS NOT NULL")
+          .param(membership.userId())
+          .query((r, i) -> User.withUsername(r.getString(1)).password(r.getString(2)).roles(roles(membership.role())).build())
+          .optional().orElseThrow(() -> new UsernameNotFoundException(name));
+    };
+  }
+
+  /** A manager is still a staff member. */
+  private static String[] roles(Role role) {
+    return role == Role.MANAGER ? new String[] {"STAFF", "MANAGER"} : new String[] {role.name()};
   }
 }

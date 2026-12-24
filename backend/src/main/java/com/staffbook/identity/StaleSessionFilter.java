@@ -10,7 +10,7 @@ import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.filter.OncePerRequestFilter;
 
-/** Ends sessions whose login was removed, replaced or given a new password since they started. */
+/** Ends sessions whose login was removed, taken out of the web business, replaced or given a new password. */
 class StaleSessionFilter extends OncePerRequestFilter {
   static final String STAMP = "stamp";
 
@@ -27,7 +27,9 @@ class StaleSessionFilter extends OncePerRequestFilter {
     if (auth != null && !(auth instanceof AnonymousAuthenticationToken)) {
       var session = req.getSession(false);
       Object mine = session == null ? null : session.getAttribute(STAMP);
-      var current = db.sql("SELECT stamp FROM users WHERE username = ?").param(auth.getName()).query(Long.class).optional();
+      var current = db.sql("""
+          SELECT u.stamp FROM users u JOIN memberships m ON m.user_id = u.id JOIN tenants t ON t.id = m.tenant_id
+          WHERE t.web_login AND u.username = ?""").param(auth.getName()).query(Long.class).optional();
       if (current.isEmpty() || !current.get().equals(mine)) {
         if (session != null) session.invalidate();
         SecurityContextHolder.clearContext(); // the request carries on as a visitor who is not logged in

@@ -3,6 +3,7 @@ package com.staffbook.identity;
 import static com.staffbook.common.Errors.bad;
 
 import com.staffbook.common.Audit;
+import com.staffbook.tenancy.Role;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -22,6 +23,7 @@ import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
 import org.springframework.security.web.csrf.CsrfToken;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -44,9 +46,15 @@ public class AuthController {
   private final UserDetailsService users;
   private final StringRedisTemplate redis;
   private final Audit audit;
+  private final WebSetup web;
+  private final Members members;
+  private final TransactionTemplate transaction;
 
   AuthController(JdbcClient db, PasswordEncoder encoder, UserDetailsService users, StringRedisTemplate redis,
-      Audit audit) {
+      Audit audit, WebSetup web, Members members, TransactionTemplate transaction) {
+    this.web = web;
+    this.members = members;
+    this.transaction = transaction;
     this.audit = audit;
     this.db = db;
     this.encoder = encoder;
@@ -55,7 +63,7 @@ public class AuthController {
   }
 
   private boolean needsSetup() {
-    return db.sql("SELECT COUNT(*) FROM users WHERE role = 'OWNER'").query(Integer.class).single() == 0;
+    return web.webTenantId().isEmpty();
   }
 
   @GetMapping("/session")
@@ -79,8 +87,12 @@ public class AuthController {
     if (!Set.of("127.0.0.1", "0:0:0:0:0:0:0:1", "::1").contains(req.getRemoteAddr()) || req.getHeader("X-Forwarded-For") != null)
       throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Create the owner account on the server computer itself");
     c.check();
-    db.sql("INSERT INTO users (username, password_hash, role, stamp) VALUES (?, ?, 'OWNER', ?)")
-        .params(c.name(), encoder.encode(c.password()), ThreadLocalRandom.current().nextLong()).update();
+    String hash = encoder.encode(c.password());
+    // Committed before the lock is released, so a second setup call sees the business.
+    transaction.executeWithoutResult(status -> {
+      long tenant = web.create("My business");
+      members.add(tenant, web.addUser(c.name(), hash, ThreadLocalRandom.current().nextLong()), Role.OWNER, null);
+    });
     return start(c.name(), req, res);
   }
 
@@ -92,7 +104,8 @@ public class AuthController {
       throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Too many wrong tries. Wait 15 minutes.");
     String stored = db.sql("SELECT password_hash FROM users WHERE username = ?").param(c.name())
         .query(String.class).optional().orElse(null);
-    if (stored == null || c.password() == null || c.password().length() > 72 || !encoder.matches(c.password(), stored)) {
+    if (stored == null || c.password() == null || c.password().length() > 72 || !encoder.matches(c.password(), stored)
+        || web.membership(c.name()).isEmpty()) {
       redis.opsForValue().increment(key);
       redis.expire(key, Duration.ofMinutes(15));
       throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Wrong username or password");

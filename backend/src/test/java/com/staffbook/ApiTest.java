@@ -61,7 +61,7 @@ class ApiTest {
   @BeforeEach
   void clean() {
     time(9, 30);
-    for (String t : new String[] {"users", "staff", "branch", "shift", "holiday", "audit_log"}) db.sql("DELETE FROM " + t).update();
+    for (String t : new String[] {"memberships", "devices", "users", "staff", "branch", "shift", "holiday", "audit_log", "tenants"}) db.sql("DELETE FROM " + t).update();
     db.sql("UPDATE settings SET late_fine = 50, radius = 100, shop_lat = NULL, shop_lng = NULL, pt_amount = 0").update();
     redis.getConnectionFactory().getConnection().serverCommands().flushDb();
   }
@@ -93,6 +93,21 @@ class ApiTest {
       send("GET", "/api/session", null);
       return status;
     }
+  }
+
+  private String role(String username) {
+    return db.sql("SELECT m.role FROM memberships m JOIN users u ON u.id = m.user_id WHERE u.username = ?")
+        .param(username).query(String.class).single();
+  }
+
+  private java.util.List<Long> branchesOf(String username) {
+    return db.sql("""
+        SELECT b.branch_id FROM membership_branches b JOIN memberships m ON m.id = b.membership_id
+        JOIN users u ON u.id = m.user_id WHERE u.username = ?""").param(username).query(Long.class).list();
+  }
+
+  private int count(String from) {
+    return db.sql("SELECT COUNT(*) FROM " + from).query(Integer.class).single();
   }
 
   private static String find(String body, String pattern) {
@@ -155,6 +170,24 @@ class ApiTest {
     assertEquals(200, owner.status("PUT", "/api/staff/" + meena + "/manager", "{\"manager\":true}"));
     assertEquals(401, manager.status("GET", "/api/me", null), "the change applies from the next login");
     assertEquals(200, manager.login("/api/login", "meena", PASSWORD));
+    assertEquals("MANAGER", role("meena"));
+    assertEquals(java.util.List.of(Long.parseLong(north)), branchesOf("meena"));
+    assertEquals("STAFF", role("ravi"));
+
+    String meenaAt = "{\"name\":\"Meena\",\"job\":\"Helper\",\"branchId\":";
+    assertEquals(200, owner.status("PUT", "/api/staff/" + meena, meenaAt + south + "}"));
+    assertEquals(java.util.List.of(Long.parseLong(south)), branchesOf("meena"), "follows the staff record");
+    assertEquals(200, owner.status("PUT", "/api/staff/" + meena, meenaAt + north + "}"));
+    assertEquals(200, owner.status("PUT", "/api/staff/" + meena + "/login",
+        "{\"username\":\"meena\",\"password\":\"" + PASSWORD + "\"}"));
+    assertEquals("MANAGER", role("meena"), "a replaced login keeps the role");
+    assertEquals(java.util.List.of(Long.parseLong(north)), branchesOf("meena"));
+    var backup = owner.send("GET", "/api/backup", null);
+    assertEquals(200, owner.status("POST", "/api/restore", backup.body()));
+    assertEquals("MANAGER", role("meena"), "a restore keeps the logins");
+    assertEquals(java.util.List.of(Long.parseLong(north)), branchesOf("meena"));
+    assertEquals(4, count("memberships"));
+    assertEquals(200, manager.login("/api/login", "meena", PASSWORD));
 
     String team = manager.send("GET", "/api/attendance/" + TODAY, null).body();
     assertTrue(team.contains("Ravi") && !team.contains("Sunil") && !team.contains("Meena"), team);
@@ -197,6 +230,14 @@ class ApiTest {
     assertEquals(401, manager.status("GET", "/api/attendance/" + TODAY, null));
     assertEquals(200, manager.login("/api/login", "meena", PASSWORD));
     assertEquals(403, manager.status("GET", "/api/attendance/" + TODAY, null));
+    assertEquals("STAFF", role("meena"));
+    assertEquals(java.util.List.of(), branchesOf("meena"));
+
+    db.sql("DELETE FROM memberships WHERE user_id = (SELECT id FROM users WHERE username = 'meena')").update();
+    assertEquals(401, manager.status("GET", "/api/me", null), "no business, no session");
+    var outsider = manager.send("POST", "/api/login", "{\"username\":\"meena\",\"password\":\"" + PASSWORD + "\"}");
+    assertEquals(401, outsider.statusCode());
+    assertTrue(outsider.body().contains("Wrong username or password"), outsider.body());
   }
 
   @Test
@@ -207,6 +248,8 @@ class ApiTest {
     var owner = new Client().open();
     assertEquals(400, owner.login("/api/setup", "owner", "short"));
     assertEquals(200, owner.login("/api/setup", "owner", PASSWORD));
+    assertEquals(1, db.sql("SELECT COUNT(*) FROM tenants WHERE web_login").query(Integer.class).single());
+    assertEquals("OWNER", db.sql("SELECT role FROM memberships").query(String.class).single());
     assertEquals(403, nobody.login("/api/setup", "other", PASSWORD));
 
     assertEquals(200, owner.status("POST", "/api/shifts",
@@ -300,6 +343,7 @@ class ApiTest {
     assertTrue(backup.body().contains("festival") && backup.body().contains("2027-01"), "new tables are backed up");
     assertEquals(200, owner.status("POST", "/api/staff/" + id + "/deactivate", "{}"));
     assertEquals(401, staff.status("GET", "/api/me", null), "leaving removes the login");
+    assertEquals(0, count("users WHERE username = 'amit'"), "no user is left without a business");
     assertTrue(owner.send("GET", "/api/payroll/" + month, null).body().contains("Amit K"), "history stays");
     assertTrue(owner.send("GET", "/api/audit", null).body().contains("staff.deactivated"));
     assertFalse(owner.send("GET", "/api/audit", null).body().contains(PASSWORD));

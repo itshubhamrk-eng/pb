@@ -4,6 +4,8 @@ import static com.staffbook.common.Errors.bad;
 
 import com.staffbook.common.Audit;
 import com.staffbook.common.Store;
+import com.staffbook.identity.Members;
+import com.staffbook.tenancy.Role;
 
 import java.io.IOException;
 import java.net.URI;
@@ -31,6 +33,7 @@ class BackupController {
 
   private final Store store;
   private final Audit audit;
+  private final Members members;
   private final Path dir;
   private final String mysqldump;
   private final String url;
@@ -38,13 +41,14 @@ class BackupController {
   private final Path offsite;
   private final String passphrase;
 
-  BackupController(Store store, Audit audit, @Value("${app.backup.dir}") Path dir, @Value("${app.backup.mysqldump}") String mysqldump,
+  BackupController(Store store, Audit audit, Members members, @Value("${app.backup.dir}") Path dir, @Value("${app.backup.mysqldump}") String mysqldump,
       @Value("${spring.datasource.url}") String url, @Value("${spring.datasource.password}") String password,
       @Value("${app.backup.offsite}") String offsite, @Value("${app.backup.passphrase}") String passphrase) {
     this.offsite = offsite.isBlank() ? null : Path.of(offsite);
     this.passphrase = passphrase;
     this.store = store;
     this.audit = audit;
+    this.members = members;
     this.dir = dir;
     this.mysqldump = mysqldump;
     this.url = url;
@@ -105,8 +109,9 @@ class BackupController {
   void restore(@RequestBody Map<String, List<Map<String, Object>>> data) throws Exception {
     if (!data.keySet().containsAll(TABLES.stream().filter(t -> !OPTIONAL.contains(t)).toList())) throw bad("Not a StaffBook backup file");
     dump("before-restore-" + System.currentTimeMillis());
-    // Staff logins are removed with their staff rows, so put back the ones whose staff are restored.
-    var logins = store.db.sql("SELECT username, password_hash, staff_id, stamp, manager FROM users WHERE role = 'STAFF'").query().listOfRows();
+    // Memberships of staff are removed with their staff rows, so put back the ones whose staff are restored.
+    var logins = store.db.sql("SELECT tenant_id, user_id, role, staff_id FROM memberships WHERE staff_id IS NOT NULL")
+        .query().listOfRows();
     for (String table : TABLES.reversed()) store.db.sql("DELETE FROM " + table).update();
     try {
       for (String table : TABLES) {
@@ -124,11 +129,23 @@ class BackupController {
     }
     if (store.db.sql("SELECT COUNT(*) FROM settings WHERE id = 1").query(Integer.class).single() != 1)
       throw bad("Backup file has no settings. Nothing was changed.");
-    for (var login : logins) {
-      store.db.sql("INSERT INTO users (username, password_hash, role, staff_id, stamp, manager) SELECT ?, ?, 'STAFF', id, ?, ? FROM staff WHERE id = ?")
-          .params(login.get("username"), login.get("password_hash"), login.get("stamp"), login.get("manager"), login.get("staff_id")).update();
-    }
+    for (var login : logins) restoreLogin(login);
     store.changed();
     audit.log("backup.restored", "all data", data.get("staff").size() + " staff");
+  }
+
+  private void restoreLogin(Map<String, Object> login) {
+    long tenant = ((Number) login.get("tenant_id")).longValue();
+    long user = ((Number) login.get("user_id")).longValue();
+    long staffId = ((Number) login.get("staff_id")).longValue();
+    var staff = store.everyone().stream().filter(s -> s.id() == staffId).findFirst();
+    if (staff.isEmpty()) {
+      members.removeIfAlone(user);
+      return;
+    }
+    Role role = Role.valueOf((String) login.get("role"));
+    long id = members.add(tenant, user, role, staffId);
+    Long branch = staff.get().branchId();
+    if (role == Role.MANAGER && branch != null) members.setBranches(id, tenant, Set.of(branch));
   }
 }
