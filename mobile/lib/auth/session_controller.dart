@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/api_client.dart';
@@ -91,19 +92,24 @@ class SessionController extends AsyncNotifier<Session?> {
     }
   }
 
-  /// Always logs this phone out, also when the server cannot be told.
+  /// Always ends logged out, also when the server cannot be told or the phone's storage fails.
   Future<void> logout() async {
     await _settled();
     await _client.locked(() async {
       try {
         final token = await _store.refreshToken();
         if (token != null) await _api.logout(token);
-      } on ApiError {
+      } catch (_) {
         // The server forgets the token by itself when it expires.
       } finally {
-        await _store.clear();
-        _client.reset();
-        state = const AsyncData(null);
+        try {
+          await _store.clear();
+        } catch (_) {
+          // Nothing more can be done with a storage that does not work.
+        } finally {
+          _client.reset();
+          state = const AsyncData(null);
+        }
       }
     });
   }
@@ -112,31 +118,57 @@ class SessionController extends AsyncNotifier<Session?> {
       _restoring ??= _restore().whenComplete(() => _restoring = null);
 
   Future<Session?> _restore() async {
-    if (await _store.refreshToken() == null) return null;
-    final tenantId = await _store.lastTenantId();
+    final stored = await _readStored();
+    if (stored == null) return null;
     // Without a business there is no token to ask for: null would mean entering as super admin.
-    if (tenantId == null) return _remembered();
+    if (stored.tenantId == null) return _remembered(stored.profile);
+    int? generation;
+    // True once somebody logged out, logged in or chose a business: what was asked here is then out of date.
+    bool overtaken() => generation != null && generation != _client.generation;
     try {
-      await _client.switchContext(tenantId);
+      generation = await _client.resumeContext();
       final me = await _api.me();
       return await _client.locked(() async {
+        if (overtaken()) return state.value;
         if (await _store.refreshToken() == null) return null;
         await _saveProfile(me);
         return me;
       });
     } on Forbidden {
-      return _remembered();
-    } on Unauthorised {
-      if (await _store.refreshToken() == null) return null;
+      if (overtaken()) return state.value;
+      // Read again: the refused business has just been taken out.
+      return _remembered((await _readStored())?.profile);
+    } on ApiError catch (e) {
+      if (overtaken()) return state.value;
+      if (e is Unauthorised && await _store.refreshToken() == null) return null;
       rethrow;
     }
   }
 
-  Future<Session?> _remembered() async {
-    final session = await _readProfile();
+  /// What is on the phone. Null means logged out: nothing is stored, it cannot be read now (a locked keychain, say;
+  /// then it is kept), or it makes no sense (then it is removed).
+  Future<({int? tenantId, Session? profile})?> _readStored() async {
+    try {
+      if (await _store.refreshToken() == null) return null;
+      return (
+        tenantId: await _store.lastTenantId(),
+        profile: await _readProfile(),
+      );
+    } on PlatformException {
+      return null;
+    } on FormatException {
+      await _client.locked(_store.clear);
+      return null;
+    } on TypeError {
+      await _client.locked(_store.clear);
+      return null;
+    }
+  }
+
+  Future<Session?> _remembered(Session? profile) async {
     // A token without a profile cannot be shown as anybody: log in again.
-    if (session == null) await _client.locked(_store.clear);
-    return session;
+    if (profile == null) await _client.locked(_store.clear);
+    return profile;
   }
 
   Future<Session?> _readProfile() async {

@@ -101,7 +101,27 @@ class ApiClient {
   Future<Business?> switchContext(int? tenantId) =>
       locked(() => _switch(tenantId));
 
+  /// Gets tokens for the business last worked in, as stored when its turn comes: a choice made while this waited
+  /// stays. Returns the [generation] that goes with the answer.
+  Future<int> resumeContext() => locked(() async {
+    final tenantId = await store.lastTenantId();
+    if (tenantId != null) await _switch(tenantId);
+    return _generation;
+  });
+
+  /// Anything that is not the server's answer (the phone's storage failing, say) is not a reason to log out.
   Future<Business?> _switch(int? tenantId) async {
+    try {
+      return await _exchange(tenantId);
+    } on ApiError {
+      rethrow;
+    } catch (_) {
+      // The cause is left out: it may quote what was being stored.
+      throw const Server('The login could not be renewed on this phone');
+    }
+  }
+
+  Future<Business?> _exchange(int? tenantId) async {
     final refresh = await store.refreshToken();
     if (refresh == null) {
       reset();

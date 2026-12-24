@@ -22,7 +22,15 @@ abstract class TokenStore {
 
 /// Encrypted by the Android Keystore / iOS Keychain.
 class SecureTokenStore implements TokenStore {
-  SecureTokenStore([this._storage = const FlutterSecureStorage()]);
+  SecureTokenStore([this._storage = defaultStorage]);
+
+  /// On iPhone the items are left out of backups and transfers: one refresh token on two phones would make the server
+  /// log both out. Android does the same through allowBackup="false" in the manifest.
+  static const defaultStorage = FlutterSecureStorage(
+    iOptions: IOSOptions(
+      accessibility: KeychainAccessibility.first_unlock_this_device,
+    ),
+  );
 
   final FlutterSecureStorage _storage;
 

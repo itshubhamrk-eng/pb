@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -16,15 +16,23 @@ class MemoryStore implements TokenStore {
   String? token;
   int? tenant;
   String? cached;
+  Object? readError, writeError, clearError;
 
   @override
-  Future<String?> refreshToken() async => token;
+  Future<String?> refreshToken() async {
+    if (readError != null) throw readError!;
+    return token;
+  }
+
   @override
   Future<int?> lastTenantId() async => tenant;
   @override
   Future<String?> profile() async => cached;
   @override
   Future<void> save(String refreshToken, int? tenantId) async {
+    // Writing takes a moment, as on a phone.
+    await Future<void>.delayed(const Duration(milliseconds: 1));
+    if (writeError != null) throw writeError!;
     token = refreshToken;
     tenant = tenantId;
   }
@@ -33,6 +41,7 @@ class MemoryStore implements TokenStore {
   Future<void> saveProfile(String profile) async => cached = profile;
   @override
   Future<void> clear() async {
+    if (clearError != null) throw clearError!;
     token = null;
     tenant = null;
     cached = null;
@@ -43,12 +52,18 @@ class Sent {
   Sent(RequestOptions o, this.store)
     : path = o.path,
       authorization = o.headers['Authorization'] as String?,
+      connectTimeout = o.connectTimeout,
+      receiveTimeout = o.receiveTimeout,
       data = o.data is Map
           ? Map<String, dynamic>.of(o.data as Map<String, dynamic>)
           : null;
   final String path;
   final String? authorization;
   final Map<String, dynamic>? data;
+  final Duration? connectTimeout, receiveTimeout;
+
+  /// The bytes that went over the wire.
+  String body = '';
 
   /// The refresh token on the phone at the moment this request left.
   final String? store;
@@ -65,6 +80,7 @@ class FakeServer implements HttpClientAdapter {
   String refresh = 'r0';
   final members = <int, String>{1: 'Alpha', 2: 'Beta'};
   bool superAdmin = false;
+  String userName = 'Asha';
 
   /// Runs before the normal answer; a non-null result replaces it.
   Future<ResponseBody?> Function(RequestOptions)? instead;
@@ -73,7 +89,7 @@ class FakeServer implements HttpClientAdapter {
   int calls(String path) => sent.where((s) => s.path == path).length;
 
   Map<String, dynamic> get profile => {
-    'user': {'id': 7, 'name': 'Asha', 'mobile': '9876543210'},
+    'user': {'id': 7, 'name': userName, 'mobile': '9876543210'},
     'superAdmin': superAdmin,
     'businesses': [
       for (final m in members.entries)
@@ -95,7 +111,13 @@ class FakeServer implements HttpClientAdapter {
     Stream<Uint8List>? requestStream,
     Future<void>? cancelFuture,
   ) async {
-    sent.add(Sent(options, store.token));
+    final record = Sent(options, store.token);
+    sent.add(record);
+    if (requestStream != null) {
+      record.body = utf8.decode([
+        await for (final chunk in requestStream) ...chunk,
+      ], allowMalformed: true);
+    }
     final path = options.path;
     if (path == '/api/auth/token') {
       maxInToken = ++inToken > maxInToken ? inToken : maxInToken;
@@ -278,6 +300,49 @@ void main() {
         expect(state().value?.current?.name, 'Alpha');
       },
     );
+
+    test(
+      'a 401 that arrives after the refresh is retried with the new token',
+      () async {
+        await loggedIn();
+        expireAccess();
+        final held = Completer<void>();
+        server.instead = (o) async {
+          if (o.path != '/api/slow' || held.isCompleted) return null;
+          await held.future;
+          return FakeServer.json(401, null);
+        };
+        final slow = client.get('/api/slow');
+        await client.get('/api/home');
+        held.complete();
+        expect(await slow, {'ok': true});
+        expect(server.sent.last.authorization, 'Bearer a2');
+        expect(server.calls('/api/auth/token'), 1);
+      },
+    );
+
+    test('a form upload is sent again in full after a refresh', () async {
+      await loggedIn();
+      expireAccess();
+      final form = FormData.fromMap({
+        'name': 'Ravi',
+        'photo': MultipartFile.fromString('picture-bytes', filename: 'a.jpg'),
+      });
+      await client.post('/api/upload', data: form);
+      final uploads = server.sent
+          .where((s) => s.path == '/api/upload')
+          .toList();
+      expect(uploads, hasLength(2));
+      for (final upload in uploads) {
+        expect(upload.body, allOf(contains('Ravi'), contains('picture-bytes')));
+      }
+    });
+
+    test('waits 10 s to connect and 20 s for an answer', () async {
+      await client.get('/api/home').catchError((_) => null);
+      expect(server.sent.single.connectTimeout, const Duration(seconds: 10));
+      expect(server.sent.single.receiveTimeout, const Duration(seconds: 20));
+    });
 
     test('a retry is not retried again', () async {
       await loggedIn();
@@ -533,15 +598,212 @@ void main() {
     test('logout during a refresh leaves nothing behind', () async {
       await loggedIn();
       expireAccess();
+      final reached = Completer<void>(), held = Completer<void>();
+      server.instead = (o) async {
+        if (o.path != '/api/auth/token') return null;
+        reached.complete();
+        await held.future;
+        return null;
+      };
       final request = client
           .get('/api/home')
           .then<Object?>((v) => v, onError: (Object e) => e);
-      await Future<void>.delayed(const Duration(milliseconds: 7));
-      await Future.wait([controller().logout(), request]);
+      await reached.future;
+      final logout = controller().logout();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(server.inToken, 1);
+      expect(
+        server.calls('/api/auth/logout'),
+        0,
+        reason: 'waits for the refresh',
+      );
+      held.complete();
+      await Future.wait([logout, request]);
       expect(store.token, isNull);
       expect(state().value, isNull);
-      expect(server.maxInToken, 1);
     });
+
+    test('logout ends logged out even when the phone storage fails', () async {
+      for (final break_ in <void Function()>[
+        () => store.clearError = PlatformException(code: 'locked'),
+        () => store.readError = PlatformException(code: 'locked'),
+      ]) {
+        store
+          ..readError = null
+          ..clearError = null;
+        server.refresh = 'r0';
+        await loggedIn();
+        break_();
+        await controller().logout();
+        expect(state().value, isNull);
+        expect(state().hasError, isFalse);
+        server.access = 'unknown';
+        await expectLater(
+          client.get('/api/home'),
+          throwsA(isA<Unauthorised>()),
+        );
+        expect(server.sent.last.authorization, isNull);
+      }
+    });
+  });
+
+  group('restore while the app is in use', () {
+    /// Holds the answer to the first /me, computed as of when it was asked.
+    (Future<void>, Completer<void>) holdFirstMe() {
+      final reached = Completer<void>(), held = Completer<void>();
+      server.instead = (o) async {
+        if (o.path != '/api/auth/me' || reached.isCompleted) return null;
+        final answer = server.answer(o);
+        reached.complete();
+        await held.future;
+        return answer;
+      };
+      return (reached.future, held);
+    }
+
+    test('an older /me cannot overwrite a newer business choice', () async {
+      await loggedIn();
+      final (reached, held) = holdFirstMe();
+      final restore = controller().restore();
+      await reached;
+      await controller().choose(2);
+      held.complete();
+      await restore;
+      expect(state().value?.current?.name, 'Beta');
+      expect(store.tenant, 2);
+    });
+
+    test(
+      'an older /me that fails after a newer choice is not an error',
+      () async {
+        await loggedIn();
+        final reached = Completer<void>(), held = Completer<void>();
+        server.instead = (o) async {
+          if (o.path != '/api/auth/me' || reached.isCompleted) return null;
+          reached.complete();
+          await held.future;
+          return offline(o);
+        };
+        final restore = controller().restore();
+        await reached.future;
+        await controller().choose(2);
+        held.complete();
+        await restore;
+        expect(state().hasError, isFalse);
+        expect(state().value?.current?.name, 'Beta');
+      },
+    );
+
+    test('an older /me cannot replace a user who logged in since', () async {
+      await loggedIn();
+      final (reached, held) = holdFirstMe();
+      final restore = controller().restore();
+      await reached;
+      await controller().logout();
+      server
+        ..refresh = 'r0'
+        ..userName = 'Ravi';
+      await controller().verifyOtp('9123456789', '123456');
+      held.complete();
+      await restore;
+      expect(state().value?.userName, 'Ravi');
+      expect(store.cached, contains('Ravi'));
+      expect(store.cached, isNot(contains('Asha')));
+    });
+
+    test('a restore during a choice does not switch back', () async {
+      await loggedIn();
+      final choose = controller().choose(2);
+      await Future.wait([choose, controller().restore()]);
+      expect(state().value?.current?.name, 'Beta');
+      expect(store.tenant, 2);
+      expect(server.tenant, 2);
+    });
+
+    test('two calls share one run', () async {
+      await loggedIn();
+      await Future.wait([controller().restore(), controller().restore()]);
+      expect(server.calls('/api/auth/token'), 1);
+      expect(server.calls('/api/auth/me'), 1);
+    });
+  });
+
+  group('phone storage failures', () {
+    test(
+      'a storage that cannot be read now means logged out, and is kept',
+      () async {
+        store
+          ..token = 'r0'
+          ..tenant = 1
+          ..readError = PlatformException(code: 'locked');
+        await controller().restore();
+        expect(state().value, isNull);
+        expect(state().hasError, isFalse);
+        expect(store.token, 'r0');
+        expect(server.sent, isEmpty);
+      },
+    );
+
+    test('an unreadable stored value is removed', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      for (final values in [
+        {'staffbook.token': 'not json'},
+        {'staffbook.token': '[1]'},
+        {'staffbook.token': '{"refreshToken":5}'},
+        {
+          'staffbook.token': '{"refreshToken":"r0","tenantId":null}',
+          'staffbook.profile': 'not json',
+        },
+        {
+          'staffbook.token': '{"refreshToken":"r0","tenantId":null}',
+          'staffbook.profile': '{}',
+        },
+      ]) {
+        FlutterSecureStorage.setMockInitialValues(Map.of(values));
+        final secure = SecureTokenStore();
+        final fresh = ProviderContainer(
+          overrides: [
+            tokenStoreProvider.overrideWithValue(secure),
+            apiClientProvider.overrideWithValue(
+              ApiClient(store: secure, adapter: server),
+            ),
+          ],
+        );
+        expect(
+          await fresh.read(sessionControllerProvider.future),
+          isNull,
+          reason: '$values',
+        );
+        expect(
+          await const FlutterSecureStorage().readAll(),
+          isEmpty,
+          reason: '$values',
+        );
+        fresh.dispose();
+      }
+      expect(server.sent, isEmpty);
+    });
+
+    test(
+      'a failed write during a refresh is a server error, and the login stays',
+      () async {
+        await loggedIn();
+        expireAccess();
+        store.writeError = PlatformException(code: 'full', message: 'value r2');
+        await expectLater(
+          client.get('/api/home'),
+          throwsA(
+            isA<Server>().having(
+              (e) => e.message,
+              'message',
+              isNot(contains('r2')),
+            ),
+          ),
+        );
+        expect(store.token, 'r1');
+        expect(state().value?.current?.name, 'Alpha');
+      },
+    );
   });
 
   test('the secure store keeps token, business and profile, and clears all of them', () async {
@@ -566,6 +828,13 @@ void main() {
     );
     await secure.clear();
     expect((await secure.refreshToken(), await secure.profile()), (null, null));
+  });
+
+  test('the keychain item stays on this iPhone', () {
+    expect(
+      SecureTokenStore.defaultStorage.iOptions.toMap()['accessibility'],
+      'first_unlock_this_device',
+    );
   });
 
   group('API_BASE', () {
