@@ -13,14 +13,21 @@ if [ ! -f "$DATA/env" ]; then
   (umask 077; printf 'DB_PASSWORD=%s\nDB_ROOT_PASSWORD=%s\nREDIS_PASSWORD=%s\n' \
     "$(openssl rand -hex 16)" "$(openssl rand -hex 16)" "$(openssl rand -hex 16)" > "$DATA/env")
 fi
-grep -q BACKUP_PASSPHRASE "$DATA/env" || printf 'BACKUP_PASSPHRASE=%s\n' "$(openssl rand -hex 24)" >> "$DATA/env"
+# A file edited by hand may lack its last line break, and the new line must not join the one before it.
+add_secret() {
+  [ -z "$(tail -c1 "$DATA/env")" ] || echo >> "$DATA/env"
+  printf '%s=%s\n' "$1" "$2" >> "$DATA/env"
+}
+grep -q BACKUP_PASSPHRASE "$DATA/env" || add_secret BACKUP_PASSPHRASE "$(openssl rand -hex 24)"
 for name in OTP_SECRET JWT_SECRET; do
-  grep -q "^$name=" "$DATA/env" || printf '%s=%s\n' "$name" "$(openssl rand -base64 32)" >> "$DATA/env"
+  grep -q "^$name=" "$DATA/env" || add_secret "$name" "$(openssl rand -base64 32)"
 done
 . "$DATA/env"
 export DB_PASSWORD REDIS_PASSWORD DB_PORT REDIS_PORT BACKUP_PASSPHRASE OTP_SECRET JWT_SECRET
 export OFFSITE_DIR="${OFFSITE_DIR:-}" SELFIE_DIR="$DATA/selfies"
 export BACKUP_DIR="$DATA/backups" MYSQLDUMP="$MYSQL_HOME/bin/mysqldump"
+export APP_MODE="${APP_MODE:-dev}" DB_NAME="${DB_NAME:-staffbook}"
+[ -z "${REDIS_DB:-}" ] || export REDIS_DB
 
 # A wrong number of mobiles is said at once, before anything is started or built.
 usage() {
@@ -31,6 +38,20 @@ usage() {
 case "${1:-}" in
   super-admin) [ $# -eq 2 ] || usage "super-admin <mobile>" ;;
   demo) [ $# -eq 4 ] || usage "demo <owner-mobile> <manager-mobile> <staff-mobile>" ;;
+esac
+
+# A copy database (any DB_NAME but staffbook) must not write over the real backups, delete the real photos,
+# or share the cache and logins of the real app. "test" has fixed settings of its own.
+case "${1:-start}" in
+  start|super-admin|demo|owner-password)
+    case "$DB_NAME" in *[!A-Za-z0-9_]*) echo "DB_NAME may use only letters, numbers and _"; exit 1 ;; esac
+    if [ "$DB_NAME" != staffbook ]; then
+      case "${REDIS_DB:-}" in
+        [1-9]|1[0-5]) ;;
+        *) echo "A copy database needs its own cache: set REDIS_DB to 1-15 (not 0)"; exit 1 ;;
+      esac
+      SELFIE_DIR="$DATA/selfies-$DB_NAME" BACKUP_DIR="$DATA/backups-$DB_NAME" OFFSITE_DIR=""
+    fi ;;
 esac
 
 running() { [ -f "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null; }
@@ -76,9 +97,44 @@ stale() {
     [ -n "$(find backend/src/main backend/pom.xml -type f ! -name .DS_Store -newer backend/target/staffbook.jar)" ]
 }
 
+query() {
+  MYSQL_PWD="$DB_PASSWORD" "$MYSQL_HOME/bin/mysql" --no-defaults -h 127.0.0.1 -P "$DB_PORT" --protocol=TCP \
+    -u staffbook -N -B -e "$1"
+}
+# The newest migration this database has; prints nothing when it has no history yet.
+schema_version() {
+  found=$(query "SELECT COUNT(*) FROM information_schema.tables
+    WHERE table_schema = '$1' AND table_name = 'flyway_schema_history'") || return 1
+  [ "$found" != 0 ] || return 0
+  query "SELECT COALESCE(MAX(CAST(version AS UNSIGNED)), 0) FROM \`$1\`.flyway_schema_history WHERE success"
+}
+shipped_version() {
+  ls backend/src/main/resources/db/migration/V*__*.sql | sed 's|.*/V\([0-9]*\)__.*|\1|' | sort -n | tail -n 1
+}
+# Arguments: current version, shipped version, backup folder, database. A half-done update cannot be rolled back
+# by MySQL, so the data is saved first. The hourly job never deletes a before-update file.
+save_before_update() {
+  [ -n "$1" ] && [ "$1" -lt "$2" ] || return 0
+  copy="$3/before-update-V$1-$(date +%Y%m%d-%H%M%S).sql"
+  if ! (umask 077 && mkdir -p "$3" &&
+      MYSQL_PWD="$DB_PASSWORD" "$MYSQLDUMP" --no-defaults -h 127.0.0.1 -P "$DB_PORT" --protocol=TCP -u staffbook \
+        --single-transaction --no-tablespaces --result-file="$copy.partial" "$4" &&
+      mv "$copy.partial" "$copy"); then
+    rm -f "$copy.partial"
+    echo "Could not save a copy of your data, so StaffBook was not started or updated. The reason is above."
+    return 1
+  fi
+  echo "Saved a copy of your data before updating: ${copy#"$ROOT"/}"
+}
+
 case "${1:-start}" in
-  start) services; build; package; cd backend; exec java -jar target/staffbook.jar ;;
-  test) services; cd backend; mvn -q test ;;
+  start)
+    services; build; package
+    current=$(schema_version "$DB_NAME") || { echo "Could not check the database, so StaffBook was not started."; exit 1; }
+    save_before_update "$current" "$(shipped_version)" "$BACKUP_DIR" "$DB_NAME"
+    cd backend; exec java -jar target/staffbook.jar ;;
+  # The tests must not pick up the live server's mode or copy their dumps to the off-site drive.
+  test) services; cd backend; APP_MODE=dev OFFSITE_DIR= mvn -q test ;;
   super-admin|demo)
     services
     if stale; then

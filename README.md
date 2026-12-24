@@ -38,16 +38,11 @@ In development, login codes (OTP) are not sent by SMS; they appear in the server
 
 A new Android app (in `mobile/`) is being built next to the web app. It needs Flutter and the Android tools.
 
-### Before the first start with this version
+### Updating your data
 
-Starting this version updates your database (migrations V8 to V10). The update is designed to keep your data, but
-`./run.sh start` does **not** take a backup first: the first automatic dump is made a few seconds after start, when the
-update is already done, and it replaces the dump of the same day. Keep your own copy first. Stop the app (Ctrl+C), then:
-
-    ./run.sh stop
-    cp -Rp data ~/staffbook-data-before-update
-
-That folder contains your data and passwords, so keep it private.
+Starting this version updates your database (migrations V8 to V10). Before any such update, `./run.sh start` saves a
+copy of the database as `data/backups/before-update-V<old version>-<date>-<time>.sql`, and does not start if the copy
+fails. That file is not encrypted and is never deleted automatically; keep it private.
 
 ### Try it on this computer
 
@@ -121,6 +116,8 @@ Screenshots, taken on an emulator with made-up numbers:
 ## Notes
 
 - MySQL runs on port 33307 and Redis on 63800, both only on this computer. Data and generated passwords are in `data/`.
+- To run against a copy of your database, set `DB_NAME` to its name and `REDIS_DB` to a number from 1 to 15. The copy
+  must already exist. It uses its own `data/backups-<name>/` and `data/selfies-<name>/`, and makes no off-site copy.
 - `old-node/` is the earlier Node version, no longer used.
 
 ## Backups
@@ -143,6 +140,9 @@ Backups are made on the computer that runs the app. The web app has no backup do
       "${MYSQL_HOME:-/opt/homebrew/opt/mysql@8.4}/bin/mysql" --no-defaults -h 127.0.0.1 -P 33307 -u staffbook -p staffbook < <out.sql>
 
 ## Going live
+
+The phone app's login is not ready for a public server until phase 7: there is no SMS provider yet, so login codes
+cannot be sent.
 
 The app listens on this computer only. To use it from phones, put it on a server behind a reverse proxy that
 provides HTTPS (for example Caddy or nginx with a certificate), forwarding to port 8080, and start it with:
