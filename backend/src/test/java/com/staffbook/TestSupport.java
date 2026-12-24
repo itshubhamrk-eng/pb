@@ -16,16 +16,21 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.util.ReflectionTestUtils;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 /** A running server against the throwaway test database that run.sh creates, with a clock the test sets. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
@@ -43,6 +48,9 @@ public abstract class TestSupport {
     now = TODAY.atTime(hour, minute).atZone(ZONE).toInstant();
   }
 
+  protected static final JsonMapper JSON = new JsonMapper();
+
+  @Autowired private ApplicationContext context;
   @LocalServerPort protected int port;
   @Autowired protected JdbcClient db;
   @Autowired protected StringRedisTemplate redis;
@@ -52,6 +60,41 @@ public abstract class TestSupport {
     time(9, 30);
     for (String t : new String[] {"memberships", "devices", "users", "staff", "branch", "shift", "holiday", "settings", "audit_log", "tenants"}) db.sql("DELETE FROM " + t).update();
     redis.getConnectionFactory().getConnection().serverCommands().flushDb();
+  }
+
+  /** The body of an answer that must have succeeded. */
+  protected static JsonNode ok(HttpResponse<String> response) {
+    Assertions.assertEquals(200, response.statusCode(), response.body());
+    return JSON.readTree(response.body());
+  }
+
+  /** The code in the last login message "sent". The dev sender is package-private, so it is read by reflection. */
+  protected String lastCode() {
+    @SuppressWarnings("unchecked")
+    var sent = (List<String[]>) ReflectionTestUtils.getField(context.getBean("devSmsSender"), "sent");
+    return sent.getLast()[1];
+  }
+
+  /**
+   * The phone app's login: requests a code and verifies it, 31 seconds later so that it can be called again. deviceName
+   * is JSON, or null to leave it out.
+   */
+  protected JsonNode otpLogin(String mobile, String deviceName) throws Exception {
+    now = now.plusSeconds(31);
+    Assertions.assertEquals(204, new Client().status("POST", "/api/auth/otp/request", "{\"mobile\":\"" + mobile + "\"}"));
+    return ok(new Client().send("POST", "/api/auth/otp/verify", "{\"mobile\":\"" + mobile + "\",\"code\":\""
+        + lastCode() + "\"" + (deviceName == null ? "" : ",\"deviceName\":" + deviceName) + "}"));
+  }
+
+  /** Chooses a business for a logged-in phone; a null tenant asks for the super admin context. */
+  protected HttpResponse<String> token(String refreshToken, Long tenant) throws Exception {
+    return new Client().send("POST", "/api/auth/token", "{\"refreshToken\":\"" + refreshToken + "\",\"tenantId\":" + tenant + "}");
+  }
+
+  /** A client that works as this person in this business, the way the phone app does. */
+  protected Client bearerLogin(String mobile, Long tenant) throws Exception {
+    String refresh = otpLogin(mobile, "\"Test phone\"").get("refreshToken").asString();
+    return new Client().bearer(ok(token(refresh, tenant)).get("accessToken").asString());
   }
 
   /** Runs the same call this many times at the same moment. */

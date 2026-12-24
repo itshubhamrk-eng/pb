@@ -14,16 +14,12 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 class TokenTest extends TestSupport {
   private static final String ASHA = "9876543210", PASSWORD = "test-only-password";
-  private static final JsonMapper JSON = new JsonMapper();
 
-  @Autowired DevSmsSender sms;
   private long a, b, asha;
 
   @BeforeEach
@@ -53,29 +49,12 @@ class TokenTest extends TestSupport {
     return db.sql("SELECT COUNT(*) FROM devices").query(Integer.class).single();
   }
 
-  private static JsonNode ok(HttpResponse<String> response) {
-    assertEquals(200, response.statusCode(), response.body());
-    return JSON.readTree(response.body());
-  }
-
-  /** Requests a code and verifies it, 31 seconds later so that it can be called again. */
   private JsonNode login(String mobile) throws Exception {
-    return login(mobile, "\"Asha's phone\"");
-  }
-
-  private JsonNode login(String mobile, String deviceName) throws Exception {
-    now = now.plusSeconds(31);
-    assertEquals(204, new Client().status("POST", "/api/auth/otp/request", "{\"mobile\":\"" + mobile + "\"}"));
-    return ok(new Client().send("POST", "/api/auth/otp/verify", "{\"mobile\":\"" + mobile + "\",\"code\":\""
-        + sms.sent.getLast()[1] + "\"" + (deviceName == null ? "" : ",\"deviceName\":" + deviceName) + "}"));
+    return otpLogin(mobile, "\"Asha's phone\"");
   }
 
   private String refreshToken(String mobile) throws Exception {
     return login(mobile).get("refreshToken").asString();
-  }
-
-  private HttpResponse<String> token(String refreshToken, Long tenant) throws Exception {
-    return new Client().send("POST", "/api/auth/token", "{\"refreshToken\":\"" + refreshToken + "\",\"tenantId\":" + tenant + "}");
   }
 
   private static Client app(TestSupport test, JsonNode issued) {
@@ -423,7 +402,7 @@ class TokenTest extends TestSupport {
     String[][] names = {{null, "Phone"}, {"null", "Phone"}, {"\"  \"", "Phone"}, {"\"\\n\\t\\u0000\"", "Phone"},
         {"\" Redmi\\u0007 \\n12 \"", "Redmi 12"}, {"\"" + "x".repeat(70) + "\"", "x".repeat(60)}};
     for (String[] name : names) {
-      login(ASHA, name[0]);
+      otpLogin(ASHA, name[0]);
       assertEquals(name[1], db.sql("SELECT name FROM devices ORDER BY id DESC LIMIT 1").query(String.class).single());
       now = now.plusSeconds(15 * 60);
     }
