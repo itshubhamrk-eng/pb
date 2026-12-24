@@ -6,7 +6,10 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 
-/** The only way business code reaches the database. The tenant comes from the caller and cannot be passed in. */
+/**
+ * The only way business code reaches the database. The tenant comes from the caller. The returned statement would accept
+ * another value for "tenant", so ArchitectureTest fails the build when code outside this package binds it.
+ */
 @Component
 public class TenantDb {
   private final JdbcClient db;

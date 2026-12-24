@@ -253,6 +253,18 @@ class ApiTest {
     return key.getKey().longValue();
   }
 
+  private String settingsOf(long tenant) {
+    return db.sql("SELECT * FROM settings WHERE tenant_id = " + tenant).query().singleRow().toString();
+  }
+
+  /** Everything this business has, to compare before and after. */
+  private String rowsOf(long tenant) {
+    var out = new StringBuilder();
+    for (String table : new java.util.TreeSet<>(com.staffbook.tenancy.SqlGuard.BUSINESS_TABLES))
+      out.append(table).append(db.sql("SELECT * FROM " + table + " WHERE tenant_id = " + tenant + " ORDER BY 1, 2, 3").query().listOfRows()).append('\n');
+    return out.toString();
+  }
+
   @Test
   void anotherBusinessIsInvisible() throws Exception {
     var owner = new Client().open();
@@ -262,17 +274,21 @@ class ApiTest {
     long b = insert("INSERT INTO tenants (name, created_at) VALUES ('Other', UTC_TIMESTAMP())");
     long shift = insert("INSERT INTO shift (tenant_id, name, start_time, end_time) VALUES (" + b + ", 'Bshift', '09:00', '18:00')");
     long branch = insert("INSERT INTO branch (tenant_id, name) VALUES (" + b + ", 'Bbranch')");
-    long staff = insert("INSERT INTO staff (tenant_id, name, job, pay_type, rate, shift_id, branch_id) VALUES ("
-        + b + ", 'Bstaff', 'Helper', 'monthly', 9000, " + shift + ", " + branch + ")");
+    long staff = insert("INSERT INTO staff (tenant_id, name, job, pay_type, rate, advance_balance, installment, shift_id, branch_id) VALUES ("
+        + b + ", 'Bstaff', 'Helper', 'monthly', 9000, 500, 70, " + shift + ", " + branch + ")");
     String row = " (tenant_id, staff_id, ", at = ") VALUES (" + b + ", " + staff + ", ";
     db.sql("INSERT INTO holiday (tenant_id, day, name) VALUES (" + b + ", '2026-12-21', 'Bday')").update();
     db.sql("INSERT INTO attendance" + row + "work_date, status, check_in" + at + "'2026-12-21', 'P', '09:00')").update();
-    db.sql("INSERT INTO payslips" + row + "pay_month, base, overtime, fine, advance, net, present, late, half, absent, leave_days, ot_hours"
-        + at + "'2026-12', 9000, 0, 0, 0, 9000, 1, 0, 0, 0, 0, 0)").update();
+    db.sql("INSERT INTO payslips" + row + "pay_month, base, overtime, fine, advance, net, present, late, half, absent, leave_days, ot_hours, status"
+        + at + "'2026-12', 9000, 0, 0, 70, 8930, 1, 0, 0, 0, 0, 0, 'FINALISED')").update();
+    db.sql("INSERT INTO settings (tenant_id, late_fine, radius, shop_lat, shop_lng, selfie_days, leave_days, pf_rate, pt_amount) VALUES ("
+        + b + ", 77, 777, 7.5, 7.5, 77, 7, 7, 77)").update();
     long leave = insert("INSERT INTO leave_request" + row + "from_date, to_date, reason, created_at" + at + "'2026-12-22', '2026-12-22', 'Breason', UTC_TIMESTAMP())");
     long bonus = insert("INSERT INTO adjustment" + row + "pay_month, kind, amount, reason" + at + "'2026-12', 'BONUS', 5, 'Bbonus')");
     long raise = insert("INSERT INTO salary_revision" + row + "effective_month, pay_type, rate, reason" + at + "'2027-01', 'monthly', 9500, 'Braise')");
     insert("INSERT INTO audit_log (tenant_id, at, username, action, subject, details) VALUES (" + b + ", UTC_TIMESTAMP(), 'x', 'x', 'Baudit', '')");
+
+    String theirs = rowsOf(b);
 
     for (String path : new String[] {"/api/home", "/api/payroll/2026-12", "/api/shifts", "/api/holidays", "/api/branches",
         "/api/approvals", "/api/attendance/" + TODAY, "/api/audit"}) {
@@ -299,12 +315,22 @@ class ApiTest {
         {"DELETE", "/api/shifts/" + shift, null}, {"DELETE", "/api/holidays/2026-12-21", null}})
       assertEquals(404, owner.status(call[0], call[1], call[2]), call[0] + " " + call[1]);
 
-    assertEquals(200, owner.status("POST", "/api/payroll/2026-12/finalise", null));
-    assertEquals(200, owner.status("POST", "/api/payroll/2026-12/pay", null));
-    assertEquals(200, owner.status("PUT", "/api/settings/shop", "{\"lat\":1,\"lng\":1}"));
-    assertEquals(1, count("payslips WHERE tenant_id = " + b + " AND status = 'PAID' AND paid_on IS NULL"), "untouched by our pay run");
-    assertEquals(1, count("staff WHERE tenant_id = " + b + " AND shift_id = " + shift + " AND rate = 9000 AND advance_balance = 0"));
-    assertEquals(0, count("settings WHERE tenant_id = " + b));
+    // These change many rows at once, or a row that has no id.
+    for (String step : new String[] {"finalise", "reopen", "finalise", "pay"}) {
+      assertEquals(200, owner.status("POST", "/api/payroll/2026-12/" + step, null), step);
+      assertEquals(1, count("payslips WHERE tenant_id = " + b + " AND status = 'FINALISED' AND paid_on IS NULL"), "their payslip after our " + step);
+      assertEquals(1, count("staff WHERE tenant_id = " + b + " AND advance_balance = 500"), "their advance after our " + step);
+    }
+    for (String[] put : new String[][] {
+        {"/api/settings", "{\"lateFine\":1,\"radius\":11,\"selfieDays\":1,\"leaveDays\":1}"},
+        {"/api/settings/statutory", "{\"pfRate\":1,\"pfCeiling\":1,\"esiRate\":1,\"esiEmployerRate\":1,\"esiCeiling\":1,\"ptAmount\":1,\"ptAbove\":1}"},
+        {"/api/settings/shop", "{\"lat\":1,\"lng\":1}"}}) {
+      String before = settingsOf(b);
+      assertEquals(200, owner.status("PUT", put[0], put[1]), put[0]);
+      assertEquals(before, settingsOf(b), "their settings after our " + put[0]);
+    }
+    assertEquals(200, owner.status("POST", "/api/attendance/" + TODAY + "/all-present", null));
+    assertEquals(theirs, rowsOf(b), "every row of theirs is as it was");
     assertEquals(200, owner.status("POST", "/api/shifts",
         "{\"name\":\"Bshift\",\"start\":\"09:00\",\"end\":\"18:00\",\"graceMinutes\":10,\"weeklyOff\":null}"), "names are unique per business");
 
