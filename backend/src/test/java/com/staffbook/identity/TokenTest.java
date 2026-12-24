@@ -438,6 +438,31 @@ class TokenTest extends TestSupport {
     assertEquals(200, web.status("POST", "/api/password", "{\"current\":\"" + PASSWORD + "\",\"next\":\"" + PASSWORD + "2\"}"));
   }
 
+  /** Half of a login for another business. Ravi was hired on the web, so his name is his username too. */
+  @Test
+  void webUsernamesAreForTheWebBusinessOnly() throws Exception {
+    var web = webOwner();
+    long webTenant = db.sql("SELECT id FROM tenants WHERE web_login").query(Long.class).single();
+    long atWeb = ok(web.send("POST", "/api/staff", NEW_STAFF)).get("id").asLong();
+    assertEquals(200, web.status("PUT", "/api/staff/" + atWeb + "/login", "{\"username\":\"ravi.web\",\"password\":\"" + PASSWORD + "\"}"));
+    long ravi = db.sql("SELECT id FROM users WHERE username = 'ravi.web'").query(Long.class).single();
+    var alpha = app(ok(token(refreshToken(ASHA), a)));
+    long atAlpha = ok(alpha.send("POST", "/api/staff", NEW_STAFF)).get("id").asLong();
+    insert("INSERT INTO memberships (tenant_id, user_id, role, staff_id) VALUES (?, ?, 'STAFF', ?)", a, ravi, atAlpha);
+    for (long tenant : new long[] {a, webTenant})
+      insert("INSERT INTO audit_log (tenant_id, at, user_id, username, action, subject, details) VALUES (?, UTC_TIMESTAMP(), ?, 'ravi.web', 'x', 'x', '')", tenant, ravi);
+
+    var profile = alpha.send("GET", "/api/staff/" + atAlpha, null);
+    assertTrue(ok(profile).get("username").isNull(), profile.body());
+    var history = ok(alpha.send("GET", "/api/audit", null));
+    assertFalse(history.toString().contains("ravi.web"), history.toString());
+    assertTrue(history.get(0).get("username").isNull(), "the entry itself stays");
+    assertEquals("Asha", history.get(1).get("username").asString(), "names are not usernames");
+
+    assertEquals("ravi.web", ok(web.send("GET", "/api/staff/" + atWeb, null)).get("username").asString());
+    assertEquals("ravi.web", ok(web.send("GET", "/api/audit", null)).get(0).get("username").asString());
+  }
+
   @Test
   void loginAndLogoutAreInThePlatformHistory() throws Exception {
     var issued = ok(token(refreshToken(ASHA), a));

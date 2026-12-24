@@ -1,5 +1,6 @@
 package com.staffbook.common;
 
+import com.staffbook.identity.WebSetup;
 import com.staffbook.tenancy.Caller;
 import java.time.Clock;
 import java.time.LocalDateTime;
@@ -15,10 +16,12 @@ import org.springframework.stereotype.Component;
 public class Audit {
   private final JdbcClient db;
   private final Clock clock;
+  private final WebSetup web;
 
-  Audit(JdbcClient db, Clock clock) {
+  Audit(JdbcClient db, Clock clock, WebSetup web) {
     this.db = db;
     this.clock = clock;
+    this.web = web;
   }
 
   public void log(String action, String subject, Object details) {
@@ -44,11 +47,16 @@ public class Audit {
         .param("details", text.substring(0, Math.min(2000, text.length()))).update();
   }
 
-  /** The history of the caller's own business. */
+  /** The history of the caller's own business. Someone hired on the web may still have their username for a name. */
   public List<Map<String, Object>> latest() {
+    long tenant = Caller.current().tenant();
     return db.sql("""
-        SELECT CONCAT(DATE_FORMAT(at, '%Y-%m-%dT%H:%i:%s'), 'Z') AS at, username, action, subject, details FROM audit_log
-        WHERE tenant_id = :tenant ORDER BY id DESC LIMIT 200""").param("tenant", Caller.current().tenant())
+        SELECT CONCAT(DATE_FORMAT(a.at, '%Y-%m-%dT%H:%i:%s'), 'Z') AS at,
+          IF(:usernames OR u.username IS NULL OR u.username <> a.username, a.username, NULL) AS username,
+          a.action, a.subject, a.details
+        FROM audit_log a LEFT JOIN users u ON u.id = a.user_id
+        WHERE a.tenant_id = :tenant ORDER BY a.id DESC LIMIT 200""")
+        .param("tenant", tenant).param("usernames", web.seesUsernames(tenant))
         .query().listOfRows();
   }
 }

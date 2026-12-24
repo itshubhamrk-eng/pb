@@ -141,7 +141,7 @@ class EmployeeController {
         .param("id", id).query(String.class).optional().orElse(null));
     var login = login(id);
     out.put("manager", login.filter(m -> m.role() == Role.MANAGER).isPresent());
-    out.put("username", login.flatMap(m -> web.username(m.userId())).orElse(null));
+    out.put("username", login.flatMap(m -> web.username(m.tenantId(), m.userId())).orElse(null));
     return out;
   }
 

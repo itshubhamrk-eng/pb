@@ -55,10 +55,15 @@ public class WebSetup {
     return key.getKey().longValue();
   }
 
+  /** A username is half of a web login, so only the web business may see one. */
+  public boolean seesUsernames(long tenantId) {
+    return webTenantId().equals(Optional.of(tenantId));
+  }
+
   /** True only for the web session chain, in the web business. Users are shared, so no other business may touch their web logins. */
   public boolean managesLogins(Caller caller, HttpServletRequest req) {
     return Boolean.TRUE.equals(req.getAttribute(CallerFilter.WEB_SESSION)) && caller.tenantId() != null
-        && webTenantId().equals(Optional.of(caller.tenantId()));
+        && seesUsernames(caller.tenantId());
   }
 
   /** For every handler that writes a username or a password. */
@@ -66,7 +71,9 @@ public class WebSetup {
     if (!managesLogins(caller, req)) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Use the web app for web logins");
   }
 
-  public Optional<String> username(long userId) {
+  /** The person's username as this business may see it. */
+  public Optional<String> username(long tenantId, long userId) {
+    if (!seesUsernames(tenantId)) return Optional.empty();
     return db.sql("SELECT username FROM users WHERE id = ? AND username IS NOT NULL").param(userId).query(String.class).optional();
   }
 
