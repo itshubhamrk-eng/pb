@@ -8,13 +8,17 @@ import java.net.http.HttpResponse;
 import java.util.*;
 import java.util.function.Function;
 import java.util.regex.Pattern;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
+import tools.jackson.databind.JsonNode;
 
 /**
  * Business A can never read, change or export business B's data, and nobody without the role can see a salary. Both
@@ -39,6 +43,13 @@ class IsolationTest extends TestSupport {
     Biz colleague(long leaveOfColleague) {
       return new Biz(name, tenant, owner, staff, branch, emptyBranch, shift, holiday, staff2, staff1, revision, adjustment,
           leaveOfColleague, leaveOfColleague, leaveOfColleague);
+    }
+  }
+
+  /** Values that differ between the two businesses, so that reading the other's row would show. */
+  private record Settings(int lateFine, int radius, int selfieDays, int leaveDays, int pfRate, int ptAbove, double lat) {
+    static Settings of(String business) {
+      return business.equals("Aay") ? new Settings(11, 111, 31, 13, 11, 1111, 12.5) : new Settings(22, 222, 32, 14, 9, 2222, 13.5);
     }
   }
 
@@ -183,6 +194,11 @@ class IsolationTest extends TestSupport {
     a = business("Aay", web.create("Aay Stores"), "9100000", "2026-12-25", 11111);
   }
 
+  @AfterAll
+  static void leaveNothing(@Autowired JdbcClient db, @Autowired StringRedisTemplate redis) {
+    wipe(db, redis);
+  }
+
   // ---- seeding ----
 
   private void nextIds(int from) {
@@ -229,7 +245,13 @@ class IsolationTest extends TestSupport {
         "{\"name\":\"" + p + "Shift\",\"start\":\"09:00\",\"end\":\"18:00\",\"graceMinutes\":10}");
     long shift = id("SELECT id FROM shift WHERE tenant_id = ?", tenant);
     done(owner, "POST", "/api/holidays", "{\"day\":\"" + holiday + "\",\"name\":\"" + p + "Holiday\"}");
-    done(owner, "PUT", "/api/settings/shop", "{\"lat\":12.5,\"lng\":77.5}");
+    Settings own = Settings.of(p);
+    done(owner, "PUT", "/api/settings", "{\"lateFine\":" + own.lateFine() + ",\"radius\":" + own.radius() + ",\"selfieDays\":"
+        + own.selfieDays() + ",\"leaveDays\":" + own.leaveDays() + "}");
+    done(owner, "PUT", "/api/settings/statutory", "{\"pfRate\":" + own.pfRate()
+        + ",\"pfCeiling\":15000,\"esiRate\":1,\"esiEmployerRate\":3,\"esiCeiling\":21000,\"ptAmount\":0,\"ptAbove\":"
+        + own.ptAbove() + "}");
+    done(owner, "PUT", "/api/settings/shop", "{\"lat\":" + own.lat() + ",\"lng\":77.5}");
 
     long one = hire(owner, p + "One", main, shift, rate), two = hire(owner, p + "Two", second, shift, rate + 11111);
     for (long staff : new long[] {one, two})
@@ -299,6 +321,8 @@ class IsolationTest extends TestSupport {
 
   @Test
   void ownerACannotReadB() throws Exception {
+    assertExactlyOwn(b);
+    assertExactlyOwn(a);
     // B reads first, so that whatever is cached is B's when A asks. It also shows that the names would be seen.
     for (Route route : routes()) {
       if (!route.read() || route.export()) continue;
@@ -327,6 +351,118 @@ class IsolationTest extends TestSupport {
       assertEquals(200, answer.statusCode(), date);
       assertNothingOfB("attendance " + date, answer);
     }
+  }
+
+  private static List<String> texts(JsonNode list, String field) {
+    var out = new ArrayList<String>();
+    for (JsonNode item : list) out.add(item.get(field).asString());
+    return out;
+  }
+
+  private static List<Long> numbers(JsonNode list, String field) {
+    var out = new ArrayList<Long>();
+    for (JsonNode item : list) out.add(item.get(field).asLong());
+    return out;
+  }
+
+  private static JsonNode read(Biz business, String path) throws Exception {
+    return ok(business.owner().send("GET", path, null));
+  }
+
+  /**
+   * Every list holds exactly what the business has: not one row more, whether or not the row carries a name or an id
+   * that could be recognised as someone else's.
+   */
+  private void assertExactlyOwn(Biz biz) throws Exception {
+    String p = biz.name();
+    var people = List.of(biz.staff1(), biz.staff2());
+    assertEquals(List.of(p + "Empty", p + "Main", p + "Second"), texts(read(biz, "/api/branches"), "name"));
+    assertEquals(List.of(p + "Shift"), texts(read(biz, "/api/shifts"), "name"));
+    var holidays = read(biz, "/api/holidays");
+    assertEquals(List.of(biz.holiday()), texts(holidays, "day"));
+    assertEquals(List.of(p + "Holiday"), texts(holidays, "name"));
+    assertEquals(people, numbers(read(biz, "/api/attendance/" + TODAY), "id"));
+    for (String month : new String[] {PAID, FINALISED, DRAFT})
+      assertEquals(people, numbers(read(biz, "/api/payroll/" + month), "id"), month);
+    var approvals = read(biz, "/api/approvals");
+    assertEquals(people, numbers(approvals.get("checkins"), "id"));
+    assertEquals(List.of(p + "Cancel", p + "Approve", p + "Reject", p + "Colleague"), texts(approvals.get("leave"), "reason"));
+    long history = id("SELECT COUNT(*) FROM audit_log WHERE tenant_id = ?", biz.tenant());
+    assertTrue(history > 0 && history < 200, "below the limit of the list, or a longer one would not show: " + history);
+    assertEquals(history, read(biz, "/api/audit").size());
+    var settings = read(biz, "/api/settings");
+    Settings own = Settings.of(p);
+    assertEquals(own, new Settings(settings.get("lateFine").asInt(), settings.get("radius").asInt(),
+        settings.get("selfieDays").asInt(), settings.get("leaveDays").asInt(), settings.get("pfRate").asInt(),
+        settings.get("ptAbove").asInt(), settings.get("shopLat").asDouble()));
+  }
+
+  /** Accepted check-ins today, which the seeding has none of: its own are waiting for approval. */
+  private List<Long> atWork(Biz biz, String... names) throws Exception {
+    var ids = new ArrayList<Long>();
+    for (String name : names) {
+      long staff = hire(biz.owner(), biz.name() + name, biz.branch(), biz.shift(), 20000);
+      done(biz.owner(), "PUT", "/api/attendance/" + TODAY + "/" + staff,
+          "{\"status\":\"P\",\"otHours\":0,\"checkIn\":\"09:00\"}");
+      ids.add(staff);
+    }
+    return ids;
+  }
+
+  /** The dashboard is counts and totals, so each of them is compared. here: who is at work, out of how many staff. */
+  private void assertHome(Biz biz, List<Long> here, int expected) throws Exception {
+    var payroll = read(biz, "/api/payroll/" + DRAFT);
+    int toPay = 0;
+    for (JsonNode row : payroll) toPay += row.at("/slip/net").asInt();
+    var home = read(biz, "/api/home");
+    assertEquals(here.size(), home.get("present").asInt(), home.toString());
+    for (String none : new String[] {"absent", "late", "leave"}) assertEquals(0, home.get(none).asInt(), none);
+    assertEquals(expected, home.get("expected").asInt());
+    assertEquals(here, numbers(home.get("inNow"), "id").stream().sorted().toList(), home.toString());
+    for (JsonNode person : home.get("inNow")) {
+      assertTrue(person.get("name").asString().startsWith(biz.name()), person.toString());
+      assertEquals("09:00", person.get("since").asString());
+    }
+    assertEquals(List.of("2026-12-15", "2026-12-16", "2026-12-17", PAST, "2026-12-19", "2026-12-20", TODAY.toString()),
+        texts(home.get("week"), "date"));
+    assertEquals(List.of(0L, 0L, 0L, 2L, 0L, 0L, (long) here.size()), numbers(home.get("week"), "present"), home.toString());
+    assertEquals(expected, home.get("staff").size());
+    assertTrue(toPay > 0);
+    assertEquals(toPay, home.get("toPay").asInt());
+    // 300 given to the first person, 100 recovered in each of the two finalised months.
+    assertEquals(100, home.get("advances").asInt());
+  }
+
+  @Test
+  void theDashboardCountsOnlyItsOwnBusiness() throws Exception {
+    var theirs = atWork(b, "Three", "Four");
+    var mine = atWork(a, "Three");
+    assertHome(b, theirs, 4);
+    assertHome(a, mine, 3);
+  }
+
+  /** Dates and names are each business's own: taking one that B uses neither fails nor touches B's. */
+  @Test
+  void theSameDateAndNamesAsB() throws Exception {
+    String theirs = rowsOf(b);
+    done(a.owner(), "POST", "/api/holidays", "{\"day\":\"" + b.holiday() + "\",\"name\":\"AayToo\"}");
+    done(a.owner(), "POST", "/api/shifts", "{\"name\":\"BeeShift\",\"start\":\"10:00\",\"end\":\"19:00\",\"graceMinutes\":5}");
+    done(a.owner(), "POST", "/api/branches", "{\"name\":\"BeeMain\"}");
+    assertEquals(theirs, rowsOf(b));
+
+    var holidays = read(a, "/api/holidays");
+    assertEquals(List.of(b.holiday(), a.holiday()), texts(holidays, "day"));
+    assertEquals(List.of("AayToo", "AayHoliday"), texts(holidays, "name"));
+    assertEquals(List.of("AayShift", "BeeShift"), texts(read(a, "/api/shifts"), "name"));
+    assertEquals(List.of("AayEmpty", "AayMain", "AaySecond", "BeeMain"), texts(read(a, "/api/branches"), "name"));
+    for (String path : new String[] {"/api/shifts", "/api/branches"})
+      assertFalse(B_ID.matcher(read(a, path).toString()).find(), "A's own rows under the same names: " + path);
+    assertEquals(List.of("BeeHoliday"), texts(read(b, "/api/holidays"), "name"));
+    assertEquals(List.of("BeeShift"), texts(read(b, "/api/shifts"), "name"));
+    assertEquals(List.of("BeeEmpty", "BeeMain", "BeeSecond"), texts(read(b, "/api/branches"), "name"));
+
+    done(a.owner(), "DELETE", "/api/holidays/" + b.holiday(), null);
+    assertEquals(theirs, rowsOf(b), "A removed its own day, not B's");
   }
 
   /** The requests that name one of A's records together with one of B's. */
@@ -450,7 +586,11 @@ class IsolationTest extends TestSupport {
     done(a.owner(), "PUT", "/api/staff/" + boss + "/manager", "{\"manager\":true}");
     Client manager = bearerLogin("9100000004", a.tenant());
     Biz outside = a.colleague(colleaguesLeave(a));
-    String theirs = rowsOf(b), mine = rowsOf(a);
+    String theirs = rowsOf(b);
+    // Inside their own branch the decisions work, so the refusals below are about the branch.
+    done(manager, "POST", "/api/checkins/" + a.staff1() + "/approve", null);
+    done(manager, "POST", "/api/leave/" + a.leaveApprove() + "/approve", null);
+    String mine = rowsOf(a);
 
     for (Route route : routes()) {
       if (route.self()) continue;

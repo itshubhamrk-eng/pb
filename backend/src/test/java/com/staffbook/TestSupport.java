@@ -58,6 +58,11 @@ public abstract class TestSupport {
   @BeforeEach
   void clean() {
     time(9, 30);
+    wipe(db, redis);
+  }
+
+  /** Empties the test database and Redis. */
+  protected static void wipe(JdbcClient db, StringRedisTemplate redis) {
     for (String t : new String[] {"memberships", "devices", "users", "staff", "branch", "shift", "holiday", "settings", "audit_log", "tenants"}) db.sql("DELETE FROM " + t).update();
     redis.getConnectionFactory().getConnection().serverCommands().flushDb();
   }
