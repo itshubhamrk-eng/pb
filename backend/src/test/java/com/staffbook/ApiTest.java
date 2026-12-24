@@ -219,6 +219,8 @@ class ApiTest {
     assertEquals(403, manager.status("POST", "/api/leave/" + meenas + "/approve", null), "not their own");
     assertEquals(200, manager.status("POST", "/api/leave/" + ravis + "/approve", null));
     assertEquals(409, manager.status("POST", "/api/leave/" + ravis + "/reject", null));
+    assertEquals("meena", db.sql("SELECT decided_by FROM leave_request WHERE id = ?").param(ravis).query(String.class).single());
+    assertEquals("meena", db.sql("SELECT username FROM audit_log WHERE action = 'leave.approved'").query(String.class).single());
     assertTrue(owner.send("GET", "/api/attendance/2026-12-23", null).body().contains("\"status\":\"V\""));
     String me = worker.send("GET", "/api/me", null).body();
     assertTrue(me.contains("LEAVE_APPROVED") && me.contains("\"used\":2") && me.contains("\"status\":\"APPROVED\""), me);
@@ -238,6 +240,46 @@ class ApiTest {
     var outsider = manager.send("POST", "/api/login", "{\"username\":\"meena\",\"password\":\"" + PASSWORD + "\"}");
     assertEquals(401, outsider.statusCode());
     assertTrue(outsider.body().contains("Wrong username or password"), outsider.body());
+  }
+
+  @Test
+  void aRemovedMembershipEndsTheSession() throws Exception {
+    var owner = new Client().open();
+    assertEquals(200, owner.login("/api/setup", "owner", PASSWORD));
+    assertEquals(200, owner.status("GET", "/api/home", null));
+    db.sql("DELETE FROM memberships WHERE user_id = (SELECT id FROM users WHERE username = 'owner')").update();
+    assertEquals(401, owner.status("GET", "/api/home", null));
+    String session = owner.send("GET", "/api/session", null).body();
+    assertTrue(session.contains("\"user\":null"), session);
+  }
+
+  @Test
+  void theRoleIsReadOnEveryRequest() throws Exception {
+    var owner = new Client().open();
+    assertEquals(200, owner.login("/api/setup", "owner", PASSWORD));
+    assertEquals(200, owner.status("GET", "/api/home", null));
+    db.sql("UPDATE memberships SET role = 'STAFF'").update();
+    assertEquals(403, owner.status("GET", "/api/home", null), "no longer the owner");
+    String session = owner.send("GET", "/api/session", null).body();
+    assertTrue(session.contains("\"username\":\"owner\"") && session.contains("\"role\":\"staff\""), session);
+    db.sql("UPDATE memberships SET role = 'OWNER'").update();
+    assertEquals(200, owner.status("GET", "/api/home", null), "the session itself is untouched");
+  }
+
+  @Test
+  void aManagerWithoutABranchHandlesStaffWithoutABranch() throws Exception {
+    var owner = new Client().open();
+    assertEquals(200, owner.login("/api/setup", "owner", PASSWORD));
+    assertEquals(200, owner.status("POST", "/api/branches", "{\"name\":\"North\"}"));
+    String north = find(owner.send("GET", "/api/branches", null).body(), "\"id\":(\\d+)");
+    String meena = hire(owner, "Meena", "null");
+    hire(owner, "Ravi", "null");
+    hire(owner, "Sunil", north);
+    assertEquals(200, owner.status("PUT", "/api/staff/" + meena + "/manager", "{\"manager\":true}"));
+    var manager = new Client().open();
+    assertEquals(200, manager.login("/api/login", "meena", PASSWORD));
+    String team = manager.send("GET", "/api/attendance/" + TODAY, null).body();
+    assertTrue(team.contains("Ravi") && !team.contains("Sunil") && !team.contains("Meena"), team);
   }
 
   @Test

@@ -8,6 +8,7 @@ import com.staffbook.common.Scope;
 import com.staffbook.common.Store;
 import com.staffbook.payroll.Payroll;
 import com.staffbook.payroll.PayrollService;
+import com.staffbook.tenancy.Caller;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -18,7 +19,6 @@ import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.core.Authentication;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
@@ -72,8 +72,8 @@ class MeController {
   }
 
   @GetMapping
-  Map<String, Object> me(Authentication auth) {
-    var staff = scope.self(auth);
+  Map<String, Object> me(Caller caller) {
+    var staff = scope.self(caller);
     var open = open(staff.id());
     LocalDate date = open != null ? open.date() : LocalDate.now(clock);
     var shift = store.shiftOf(staff);
@@ -99,17 +99,17 @@ class MeController {
 
   /** The staff member agrees that selfies, location and times are saved. Needed once, before the first check-in. */
   @PostMapping("/consent")
-  Map<String, Object> consent(Authentication auth) {
-    var staff = scope.self(auth);
+  Map<String, Object> consent(Caller caller) {
+    var staff = scope.self(caller);
     int changed = store.db.sql("UPDATE staff SET consent_at = ? WHERE id = ? AND consent_at IS NULL")
         .params(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC), staff.id()).update();
     if (changed > 0) audit.log("consent.given", staff.name(), "selfie, location and time");
-    return me(auth);
+    return me(caller);
   }
 
   @GetMapping("/payslips/{month}")
-  ResponseEntity<byte[]> payslip(Authentication auth, @PathVariable YearMonth month) {
-    return payroll.payslipPdf(scope.self(auth).id(), month, true);
+  ResponseEntity<byte[]> payslip(Caller caller, @PathVariable YearMonth month) {
+    return payroll.payslipPdf(scope.self(caller).id(), month, true);
   }
 
   /** Metres from where this person is meant to check in, or null when either place is unknown. */
@@ -128,8 +128,8 @@ class MeController {
   /** Time, distance and lateness are worked out here, not taken from the phone. */
   @PostMapping("/checkin")
   @Transactional
-  Map<String, Object> checkIn(Authentication auth, @RequestBody Location here) {
-    var staff = scope.self(auth);
+  Map<String, Object> checkIn(Caller caller, @RequestBody Location here) {
+    var staff = scope.self(caller);
     if (!consented(staff.id())) throw conflict("Agree to the notice first");
     LocalDate today = LocalDate.now(clock);
     var mark = store.mark(staff.id(), today);
@@ -150,13 +150,13 @@ class MeController {
     punch(staff.id(), today, "IN", here, away, selfie);
     store.changed();
     audit.log("checkin", staff.name(), near ? at : note);
-    return me(auth);
+    return me(caller);
   }
 
   @PostMapping("/checkout")
   @Transactional
-  Map<String, Object> checkOut(Authentication auth, @RequestBody Location here) {
-    var staff = scope.self(auth);
+  Map<String, Object> checkOut(Caller caller, @RequestBody Location here) {
+    var staff = scope.self(caller);
     var open = open(staff.id());
     if (open == null) throw conflict("You are not checked in");
     if (store.isFinal(staff.id(), open.date())) throw conflict("Salary for this month is finalised");
@@ -172,6 +172,6 @@ class MeController {
     punch(staff.id(), open.date(), "OUT", here, away, null);
     store.changed();
     audit.log("checkout", staff.name(), at + (away == null ? "" : ", " + away + " m from shop"));
-    return me(auth);
+    return me(caller);
   }
 }

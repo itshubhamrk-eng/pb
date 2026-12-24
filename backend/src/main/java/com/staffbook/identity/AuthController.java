@@ -3,8 +3,9 @@ package com.staffbook.identity;
 import static com.staffbook.common.Errors.bad;
 
 import com.staffbook.common.Audit;
+import com.staffbook.tenancy.Caller;
+import com.staffbook.tenancy.CallerFilter;
 import com.staffbook.tenancy.Role;
-
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.time.Duration;
@@ -15,7 +16,6 @@ import java.util.concurrent.ThreadLocalRandom;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -71,14 +71,18 @@ public class AuthController {
     csrf.getToken(); // makes sure the browser gets the CSRF cookie
     var out = new LinkedHashMap<String, Object>();
     out.put("setup", needsSetup());
-    out.put("user", auth == null || auth instanceof AnonymousAuthenticationToken ? null : view(auth));
+    // Not a Caller parameter: visitors who are not logged in ask this too.
+    out.put("user", auth != null && auth.getPrincipal() instanceof Caller caller
+        ? view(username(caller), caller.role()) : null);
     return out;
   }
 
-  private Map<String, Object> view(Authentication auth) {
-    String role = auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_OWNER")) ? "owner" : "staff";
-    boolean manager = auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_MANAGER"));
-    return Map.of("username", auth.getName(), "role", role, "manager", manager);
+  private String username(Caller caller) {
+    return db.sql("SELECT username FROM users WHERE id = ?").param(caller.userId()).query(String.class).single();
+  }
+
+  private static Map<String, Object> view(String username, Role role) {
+    return Map.of("username", username, "role", role == Role.OWNER ? "owner" : "staff", "manager", role == Role.MANAGER);
   }
 
   @PostMapping("/setup")
@@ -118,12 +122,12 @@ public class AuthController {
 
   /** Keeps this session and ends the user's other ones. */
   @PostMapping("/password")
-  void changePassword(@RequestBody NewPassword p, Authentication auth, HttpServletRequest req) {
-    String key = "password:fail:" + auth.getName();
+  void changePassword(@RequestBody NewPassword p, Caller caller, HttpServletRequest req) {
+    String key = "password:fail:" + caller.userId();
     String count = redis.opsForValue().get(key);
     if (count != null && Integer.parseInt(count) >= 5)
       throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Too many wrong tries. Wait 15 minutes.");
-    String stored = db.sql("SELECT password_hash FROM users WHERE username = ?").param(auth.getName()).query(String.class).single();
+    String stored = db.sql("SELECT password_hash FROM users WHERE id = ?").param(caller.userId()).query(String.class).single();
     if (p.current() == null || p.current().length() > 72 || !encoder.matches(p.current(), stored)) {
       redis.opsForValue().increment(key);
       redis.expire(key, Duration.ofMinutes(15));
@@ -131,11 +135,11 @@ public class AuthController {
     }
     if (p.next() == null || p.next().length() < 8 || p.next().length() > 72) throw bad("Password needs 8 to 72 characters");
     long stamp = ThreadLocalRandom.current().nextLong();
-    db.sql("UPDATE users SET password_hash = ?, stamp = ? WHERE username = ?")
-        .params(encoder.encode(p.next()), stamp, auth.getName()).update();
-    req.getSession().setAttribute(StaleSessionFilter.STAMP, stamp);
+    db.sql("UPDATE users SET password_hash = ?, stamp = ? WHERE id = ?")
+        .params(encoder.encode(p.next()), stamp, caller.userId()).update();
+    req.getSession().setAttribute(CallerFilter.STAMP, stamp);
     redis.delete(key);
-    audit.log("password.changed", auth.getName(), "");
+    audit.log("password.changed", username(caller), "");
   }
 
   private Map<String, Object> start(String username, HttpServletRequest req, HttpServletResponse res) {
@@ -145,9 +149,9 @@ public class AuthController {
     context.setAuthentication(auth);
     var session = req.getSession(true);
     req.changeSessionId();
-    session.setAttribute(StaleSessionFilter.STAMP,
+    session.setAttribute(CallerFilter.STAMP,
         db.sql("SELECT stamp FROM users WHERE username = ?").param(username).query(Long.class).single());
     new HttpSessionSecurityContextRepository().saveContext(context, req, res);
-    return view(auth);
+    return view(username, web.membership(username).orElseThrow().role());
   }
 }

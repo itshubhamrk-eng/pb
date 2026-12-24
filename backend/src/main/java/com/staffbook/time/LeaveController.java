@@ -7,6 +7,7 @@ import com.staffbook.common.Audit;
 import com.staffbook.common.Notices;
 import com.staffbook.common.Scope;
 import com.staffbook.common.Store;
+import com.staffbook.tenancy.Caller;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.time.Clock;
@@ -14,7 +15,6 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
 import java.util.*;
-import org.springframework.security.core.Authentication;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
@@ -44,8 +44,8 @@ class LeaveController {
 
   @PostMapping("/me/leave")
   @Transactional
-  void ask(Authentication auth, @Valid @RequestBody Request r) {
-    var staff = scope.self(auth);
+  void ask(Caller caller, @Valid @RequestBody Request r) {
+    var staff = scope.self(caller);
     if (r.from().isBefore(LocalDate.now(clock))) throw bad("Leave starts today or later");
     if (r.to().isBefore(r.from()) || r.from().plusDays(30).isBefore(r.to())) throw bad("Leave is 1 to 31 days");
     store.lock(staff.id());
@@ -59,8 +59,8 @@ class LeaveController {
   }
 
   @DeleteMapping("/me/leave/{id}")
-  void cancel(Authentication auth, @PathVariable long id) {
-    var staff = scope.self(auth);
+  void cancel(Caller caller, @PathVariable long id) {
+    var staff = scope.self(caller);
     int gone = store.db.sql("DELETE FROM leave_request WHERE id = ? AND staff_id = ? AND status = 'PENDING'")
         .params(id, staff.id()).update();
     if (gone == 0) throw conflict("Only a request that is still waiting can be cancelled");
@@ -68,16 +68,16 @@ class LeaveController {
   }
 
   @PostMapping("/me/notices/seen")
-  void seen(Authentication auth) {
-    notices.seen(scope.self(auth).id());
+  void seen(Caller caller) {
+    notices.seen(scope.self(caller).id());
   }
 
   /** Check-ins and leave requests waiting for this person's decision. */
   @GetMapping("/approvals")
-  Map<String, Object> approvals(Authentication auth) {
+  Map<String, Object> approvals(Caller caller) {
     LocalDate today = LocalDate.now(clock);
     var checkins = new ArrayList<Map<String, Object>>();
-    for (var s : scope.visible(auth, store.everyone())) {
+    for (var s : scope.visible(caller, store.everyone())) {
       // A night shift can still be waiting from yesterday.
       for (LocalDate day : List.of(today, today.minusDays(1))) {
         Object note = store.mark(s.id(), day).get("pending");
@@ -93,7 +93,7 @@ class LeaveController {
           DATE_FORMAT(to_date, '%Y-%m-%d') AS toDate, reason
         FROM leave_request WHERE status = 'PENDING' ORDER BY id""").query().listOfRows()) {
       var staff = store.staff(((Number) row.get("staffId")).longValue());
-      if (!scope.covers(auth, staff)) continue;
+      if (!scope.covers(caller, staff)) continue;
       var item = new LinkedHashMap<String, Object>(row);
       item.put("name", staff.name());
       item.put("used", leave.used(staff.id()));
@@ -106,11 +106,11 @@ class LeaveController {
   /** Approving marks each working day in the range as paid leave, unless that day already has a mark. */
   @PostMapping("/leave/{id}/{decision}")
   @Transactional
-  void decide(Authentication auth, @PathVariable long id, @PathVariable String decision) {
+  void decide(Caller caller, @PathVariable long id, @PathVariable String decision) {
     var asked = store.db.sql("SELECT staff_id, from_date, to_date, status FROM leave_request WHERE id = ? FOR UPDATE").param(id)
         .query((r, i) -> new Asked(r.getLong(1), r.getObject(2, LocalDate.class), r.getObject(3, LocalDate.class), r.getString(4)))
         .optional().orElseThrow(() -> bad("That request no longer exists"));
-    var staff = scope.staff(auth, asked.staffId());
+    var staff = scope.staff(caller, asked.staffId());
     if (!asked.status().equals("PENDING")) throw conflict("Already decided");
     boolean approve = decision.equals("approve");
     if (!approve && !decision.equals("reject")) throw bad("Unknown decision");
@@ -126,7 +126,7 @@ class LeaveController {
       }
     }
     store.db.sql("UPDATE leave_request SET status = ?, decided_by = ? WHERE id = ?")
-        .params(approve ? "APPROVED" : "REJECTED", auth.getName(), id).update();
+        .params(approve ? "APPROVED" : "REJECTED", caller.name(), id).update();
     String dates = asked.from() + " to " + asked.to();
     notices.send(staff.id(), approve ? "LEAVE_APPROVED" : "LEAVE_REJECTED", dates);
     store.changed();

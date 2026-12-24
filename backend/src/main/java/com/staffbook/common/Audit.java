@@ -1,5 +1,6 @@
 package com.staffbook.common;
 
+import com.staffbook.tenancy.Caller;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -22,9 +23,10 @@ public class Audit {
 
   public void log(String action, String subject, Object details) {
     var auth = SecurityContextHolder.getContext().getAuthentication();
+    String who = auth != null && auth.getPrincipal() instanceof Caller caller ? caller.name() : "system";
     String text = String.valueOf(details);
     db.sql("INSERT INTO audit_log (at, username, action, subject, details) VALUES (?, ?, ?, ?, ?)")
-        .params(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC), auth == null ? "system" : auth.getName(),
+        .params(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC), who,
             action, subject, text.substring(0, Math.min(2000, text.length())))
         .update();
   }

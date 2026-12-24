@@ -1,6 +1,6 @@
 package com.staffbook.identity;
 
-import com.staffbook.tenancy.Role;
+import com.staffbook.tenancy.CallerFilter;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpStatus;
@@ -18,10 +18,10 @@ import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 @Configuration
 class Security {
   @Bean
-  SecurityFilterChain chain(HttpSecurity http, JdbcClient db) throws Exception {
+  SecurityFilterChain chain(HttpSecurity http, JdbcClient db, Members members, WebSetup web) throws Exception {
     return http
         .csrf(c -> c.spa())
-        .addFilterBefore(new StaleSessionFilter(db), AuthorizationFilter.class)
+        .addFilterBefore(new CallerFilter(db, members, web), AuthorizationFilter.class)
         .authorizeHttpRequests(a -> a
             .requestMatchers("/api/session", "/api/setup", "/api/login").permitAll()
             .requestMatchers("/api/me", "/api/me/**").hasRole("STAFF")
@@ -46,13 +46,8 @@ class Security {
       var membership = web.membership(name).orElseThrow(() -> new UsernameNotFoundException(name));
       return db.sql("SELECT username, password_hash FROM users WHERE id = ? AND password_hash IS NOT NULL")
           .param(membership.userId())
-          .query((r, i) -> User.withUsername(r.getString(1)).password(r.getString(2)).roles(roles(membership.role())).build())
+          .query((r, i) -> User.withUsername(r.getString(1)).password(r.getString(2)).roles(membership.role().grants()).build())
           .optional().orElseThrow(() -> new UsernameNotFoundException(name));
     };
-  }
-
-  /** A manager is still a staff member. */
-  private static String[] roles(Role role) {
-    return role == Role.MANAGER ? new String[] {"STAFF", "MANAGER"} : new String[] {role.name()};
   }
 }
