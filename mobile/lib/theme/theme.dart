@@ -130,6 +130,8 @@ ThemeData buildTheme() => ThemeData(
     leadingAndTrailingTextStyle: _textTheme.labelMedium,
   ),
   cardTheme: CardThemeData(
+    // Edges on the screen padding; lists put their own gaps between cards.
+    margin: EdgeInsets.zero,
     color: AppColors.surface,
     surfaceTintColor: Colors.transparent,
     elevation: 0,

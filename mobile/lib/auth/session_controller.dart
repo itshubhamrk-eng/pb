@@ -34,6 +34,15 @@ class SessionController extends AsyncNotifier<Session?> {
 
   TokenStore get _store => _client.store;
 
+  bool _accessRemoved = false;
+
+  /// True once after the business in use was refused, so that the person can be told.
+  bool takeAccessRemoved() {
+    final removed = _accessRemoved;
+    _accessRemoved = false;
+    return removed;
+  }
+
   @override
   Future<Session?> build() {
     _client = ref.watch(apiClientProvider);
@@ -70,6 +79,7 @@ class SessionController extends AsyncNotifier<Session?> {
       await _saveProfile(login.session);
       await _store.save(login.refreshToken, null);
       _client.reset();
+      _accessRemoved = false;
       state = AsyncData(login.session);
     });
   }
@@ -108,6 +118,7 @@ class SessionController extends AsyncNotifier<Session?> {
           // Nothing more can be done with a storage that does not work.
         } finally {
           _client.reset();
+          _accessRemoved = false;
           state = const AsyncData(null);
         }
       }
@@ -136,6 +147,7 @@ class SessionController extends AsyncNotifier<Session?> {
       });
     } on Forbidden {
       if (overtaken()) return state.value;
+      _accessRemoved = true;
       // Read again: the refused business has just been taken out.
       return _remembered((await _readStored())?.profile);
     } on ApiError catch (e) {
@@ -203,7 +215,10 @@ class SessionController extends AsyncNotifier<Session?> {
     final remembered = await _readProfile();
     if (remembered != null) await _saveProfile(remembered.without(tenantId));
     final session = state.value;
-    if (session != null) state = AsyncData(session.without(tenantId));
+    if (session == null) return;
+    final inUse = session.current != null || session.superAdminContext;
+    if (inUse && session.current?.tenantId == tenantId) _accessRemoved = true;
+    state = AsyncData(session.without(tenantId));
   }
 
   void _onExpired() => state = const AsyncData(null);

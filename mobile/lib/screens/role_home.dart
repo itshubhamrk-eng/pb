@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -163,12 +165,8 @@ class RoleHomeScreen extends ConsumerWidget {
         ),
       );
     }
-    // Two lines of large text need more than the usual height. 1.34 is the most an AppBar scales its title.
-    final height = MediaQuery.textScalerOf(context)
-        .clamp(maxScaleFactor: 1.34)
-        .scale(kToolbarHeight);
     return AppBar(
-      toolbarHeight: height,
+      toolbarHeight: _toolbarHeight(context, name, role),
       title: title,
       actions: [
         IconButton(
@@ -181,8 +179,42 @@ class RoleHomeScreen extends ConsumerWidget {
   }
 }
 
-/// Limits the text size under it to what keeps the longest of the tab [labels] on one line. A label is a single
-/// word, and Flutter would otherwise break it in the middle.
+/// Room for the title's two lines, measured as they will be drawn: large text does not scale evenly on every phone,
+/// so no one factor on the usual height would do, and the app bar clips what does not fit without a word.
+double _toolbarHeight(BuildContext context, String name, String? role) {
+  final theme = Theme.of(context);
+  final title = theme.appBarTheme.titleTextStyle!;
+  // 1.34 is the most an AppBar scales its title.
+  final scaler = MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.34);
+  final bold = MediaQuery.boldTextOf(context);
+  double lineHeight(String text, TextStyle style) {
+    final painter = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: bold ? style.copyWith(fontWeight: FontWeight.bold) : style,
+      ),
+      textDirection: Directionality.of(context),
+      textScaler: scaler,
+      maxLines: 1,
+    )..layout();
+    final height = painter.height;
+    painter.dispose();
+    return height;
+  }
+
+  // The drop-down arrow in the first line does not scale.
+  var height = math.max(lineHeight(name, title), IconTheme.of(context).size!);
+  if (role != null) {
+    height += lineHeight(role, title.merge(theme.textTheme.bodySmall));
+  }
+  return math.max(kToolbarHeight, height.ceilToDouble() + AppSpace.s8);
+}
+
+/// Keeps every tab label a whole word on one line (Flutter would break it in the middle) without going below the
+/// 13 caption size: large system text grows the labels only as far as they fit, and if the longest still does not
+/// fit at 13 (bold text), its letters move closer.
+///
+/// Accepted deviation for very narrow screens only: below 360 wide the labels may shrink, but not below 11.
 class _WholeWords extends StatelessWidget {
   const _WholeWords({required this.labels, required this.child});
 
@@ -191,24 +223,48 @@ class _WholeWords extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final style = Theme.of(context).navigationBarTheme.labelTextStyle!
-        .resolve({});
+    final theme = NavigationBarTheme.of(context);
+    final style = theme.labelTextStyle!.resolve({})!;
+    final bold = MediaQuery.boldTextOf(context);
     var widest = 0.0;
+    var length = 1;
     for (final label in labels) {
       final painter = TextPainter(
-        text: TextSpan(text: label, style: style),
+        text: TextSpan(
+          text: label,
+          style: bold ? style.copyWith(fontWeight: FontWeight.bold) : style,
+        ),
         textDirection: Directionality.of(context),
       )..layout();
-      if (painter.width > widest) widest = painter.width;
+      if (painter.width > widest) {
+        widest = painter.width;
+        length = label.length;
+      }
       painter.dispose();
     }
-    final width =
-        MediaQuery.sizeOf(context).width -
-        MediaQuery.paddingOf(context).horizontal;
-    // A pixel to spare against rounding.
+    final screen = MediaQuery.sizeOf(context).width;
+    // A quarter pixel to spare against rounding.
+    final tab =
+        (screen - MediaQuery.paddingOf(context).horizontal) / labels.length -
+        0.25;
+    final floor = screen >= 360 ? 1.0 : 11 / style.fontSize!;
+    final maxScale = math.max(floor, tab / widest);
+    final spacing = math.min(
+      0.0,
+      (tab - widest * math.min(1.0, maxScale)) / length,
+    );
     return MediaQuery.withClampedTextScaling(
-      maxScaleFactor: (width / labels.length - 1) / widest,
-      child: child,
+      maxScaleFactor: maxScale,
+      child: NavigationBarTheme(
+        data: theme.copyWith(
+          labelTextStyle: WidgetStateProperty.resolveWith(
+            (states) => theme.labelTextStyle!
+                .resolve(states)!
+                .copyWith(letterSpacing: spacing),
+          ),
+        ),
+        child: child,
+      ),
     );
   }
 }

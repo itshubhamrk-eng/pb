@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -9,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:staffbook/api/api_client.dart';
+import 'package:staffbook/api/api_error.dart';
 import 'package:staffbook/app.dart';
 import 'package:staffbook/auth/session_controller.dart';
 import 'package:staffbook/auth/token_store.dart';
@@ -54,6 +56,13 @@ class FakeServer implements HttpClientAdapter {
   bool superAdmin = false;
   bool offline = false;
   int? status;
+  final offlinePaths = <String>{};
+
+  /// While set, the code is not answered until it completes.
+  Completer<void>? hold;
+
+  /// The next call for the user's data is refused as if the access token had run out.
+  bool expired = false;
   final forbidden = <int>{};
   final sent = <({String path, Object? data})>[];
   int? tenant;
@@ -85,7 +94,7 @@ class FakeServer implements HttpClientAdapter {
     Future<void>? cancelFuture,
   ) async {
     sent.add((path: options.path, data: options.data));
-    if (offline) {
+    if (offline || offlinePaths.contains(options.path)) {
       throw DioException.connectionError(
         requestOptions: options,
         reason: 'no network',
@@ -96,6 +105,7 @@ class FakeServer implements HttpClientAdapter {
       case '/api/auth/otp/request':
         return _json(204, null);
       case '/api/auth/otp/verify':
+        await hold?.future;
         final data = options.data as Map;
         if (data['code'] != '123456') return _json(401, null);
         return _json(200, {...profile, 'refreshToken': 'r${++issued}'});
@@ -110,6 +120,10 @@ class FakeServer implements HttpClientAdapter {
           'context': context,
         });
       case '/api/auth/me':
+        if (expired) {
+          expired = false;
+          return _json(401, null);
+        }
         businesses.removeWhere((b) => forbidden.contains(b.id));
         return _json(200, {...profile, 'context': context});
       case '/api/auth/logout':
@@ -134,6 +148,22 @@ class FakeServer implements HttpClientAdapter {
 late FakeServer server;
 late MemoryStore store;
 
+/// Replaces the device's text scaling when set.
+TextScaler? scaler;
+
+/// Small text doubles and large text grows much less, as on Android 14.
+class NonLinearScaler extends TextScaler {
+  const NonLinearScaler();
+
+  @override
+  double scale(double fontSize) =>
+      fontSize <= 13 ? fontSize * 2 : 26 + (fontSize - 13) * 0.5;
+
+  @override
+  // ignore: deprecated_member_use
+  double get textScaleFactor => 2;
+}
+
 /// Every string shown on a screen, or read out for it.
 Set<String> shownStrings(WidgetTester tester) {
   final found = <String>{};
@@ -151,27 +181,54 @@ Set<String> shownStrings(WidgetTester tester) {
 
 final seen = <String>{};
 
+/// The app bar clips what does not fit without raising anything, so the geometry is checked.
+void expectAppBarTextInside(WidgetTester tester) {
+  for (final bar in find.byType(AppBar).evaluate()) {
+    final bounds = tester.getRect(find.byWidget(bar.widget));
+    final texts = find.descendant(
+      of: find.byWidget(bar.widget),
+      matching: find.byType(RichText),
+    );
+    for (final text in texts.evaluate()) {
+      final rect = tester.getRect(find.byWidget(text.widget));
+      final what = (text.widget as RichText).text.toPlainText();
+      expect(rect.top, greaterThanOrEqualTo(bounds.top), reason: what);
+      expect(rect.bottom, lessThanOrEqualTo(bounds.bottom), reason: what);
+    }
+  }
+}
+
 Future<void> settle(WidgetTester tester) async {
   await tester.pumpAndSettle();
   seen.addAll(shownStrings(tester));
   expect(tester.takeException(), isNull);
+  expectAppBarTextInside(tester);
 }
 
 Future<void> startApp(WidgetTester tester, {String? language = 'en'}) async {
   SharedPreferences.setMockInitialValues({'staffbook.language': ?language});
+  final app = ProviderScope(
+    // A new scope each time, as after a restart.
+    key: UniqueKey(),
+    overrides: [
+      tokenStoreProvider.overrideWithValue(store),
+      apiClientProvider.overrideWithValue(
+        ApiClient(store: store, adapter: server),
+      ),
+      deviceNameProvider.overrideWithValue(() => 'Test phone'),
+    ],
+    child: const StaffBookApp(),
+  );
+  final replaced = scaler;
   await tester.pumpWidget(
-    ProviderScope(
-      // A new scope each time, as after a restart.
-      key: UniqueKey(),
-      overrides: [
-        tokenStoreProvider.overrideWithValue(store),
-        apiClientProvider.overrideWithValue(
-          ApiClient(store: store, adapter: server),
-        ),
-        deviceNameProvider.overrideWithValue(() => 'Test phone'),
-      ],
-      child: const StaffBookApp(),
-    ),
+    replaced == null
+        ? app
+        : Builder(
+            builder: (context) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(textScaler: replaced),
+              child: app,
+            ),
+          ),
   );
   await settle(tester);
 }
@@ -313,6 +370,8 @@ Future<void> tour(WidgetTester tester) async {
   server.offline = false;
   server.status = 500;
   await tap(tester, button(l10n.retry));
+  await tap(tester, find.widgetWithText(TextButton, l10n.logOut));
+  await tap(tester, find.widgetWithText(TextButton, l10n.cancel));
   server.status = null;
   await tap(tester, button(l10n.retry));
 
@@ -332,6 +391,7 @@ void main() {
     server = FakeServer()..businesses = [owner];
     store = MemoryStore();
     seen.clear();
+    scaler = null;
   });
 
   testWidgets('first launch asks language, then mobile number', (tester) async {
@@ -618,6 +678,10 @@ void main() {
     expect(find.text(l10n.mobileTitle), findsOneWidget);
     expect(find.text(mobile), findsNothing);
     expect(store.token, isNull);
+    // There is no way back into the business.
+    await back(tester);
+    expect(find.text(l10n.mobileTitle), findsOneWidget);
+    expect(find.byType(NavigationBar), findsNothing);
   });
 
   testWidgets(
@@ -680,43 +744,275 @@ void main() {
     },
   );
 
-  // Last in this file: it loads the real font, which stays loaded.
-  testWidgets('no tab label breaks inside a word on a small phone', (
+  Future<void> refuseDuringUse(WidgetTester tester, int tenantId) async {
+    server
+      ..forbidden.add(tenantId)
+      ..expired = true;
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(StaffBookApp)),
+    );
+    // Not awaited here: it only moves on while the test pumps.
+    Object? failure;
+    unawaited(
+      container
+          .read(apiClientProvider)
+          .get('/api/auth/me')
+          .then<void>((_) {}, onError: (Object e) => failure = e),
+    );
+    await settle(tester);
+    expect(failure, isA<ApiError>());
+  }
+
+  testWidgets('a business refused during use: the switcher says so', (
     tester,
   ) async {
-    final font = FontLoader('Noto Sans')
-      ..addFont(
+    server.businesses = [owner, manager, staff];
+    await startApp(tester);
+    await logIn(tester);
+    await tap(tester, find.text(owner.name));
+
+    await refuseDuringUse(tester, owner.id);
+    expect(find.text(l10n.chooseBusiness), findsOneWidget);
+    expect(find.text(l10n.accessRemoved), findsOneWidget);
+    expect(find.text(owner.name), findsNothing);
+
+    // Said once.
+    await tap(tester, find.text(manager.name));
+    await tap(tester, title(manager.name));
+    expect(find.text(l10n.accessRemoved), findsNothing);
+  });
+
+  testWidgets('a business refused during use: the one left says so', (
+    tester,
+  ) async {
+    server.businesses = [owner, manager];
+    await startApp(tester);
+    await logIn(tester);
+    await tap(tester, find.text(owner.name));
+
+    await refuseDuringUse(tester, owner.id);
+    expect(find.byType(NavigationBar), findsOneWidget);
+    expect(title(manager.name), findsOneWidget);
+    expect(find.widgetWithText(SnackBar, l10n.accessRemoved), findsOneWidget);
+  });
+
+  testWidgets('a business refused at start says so', (tester) async {
+    server.businesses = [owner, manager, staff];
+    await startApp(tester);
+    await logIn(tester);
+    await tap(tester, find.text(owner.name));
+
+    server.forbidden.add(owner.id);
+    await startApp(tester);
+    expect(find.text(l10n.accessRemoved), findsOneWidget);
+  });
+
+  testWidgets('automatic choice without network: offline view, then Retry', (
+    tester,
+  ) async {
+    server.offlinePaths.add('/api/auth/token');
+    await startApp(tester);
+    await logIn(tester);
+    expect(find.text(l10n.offlineTitle), findsOneWidget);
+    expect(find.byTooltip(l10n.profile), findsOneWidget);
+
+    server.offlinePaths.clear();
+    await tap(tester, button(l10n.retry));
+    expect(find.byType(NavigationBar), findsOneWidget);
+  });
+
+  testWidgets('automatic choice refused: empty switcher, profile, no loop', (
+    tester,
+  ) async {
+    server.forbidden.add(owner.id);
+    await startApp(tester);
+    await logIn(tester);
+    expect(find.text(l10n.accessRemoved), findsOneWidget);
+    expect(find.text(l10n.noBusinessMessage), findsOneWidget);
+    expect(server.calls('/api/auth/token'), 1);
+
+    await tap(tester, find.byTooltip(l10n.profile));
+    expect(find.text(userName), findsOneWidget);
+    await back(tester);
+    expect(find.text(l10n.noBusinessMessage), findsOneWidget);
+    expect(server.calls('/api/auth/token'), 1);
+  });
+
+  testWidgets('log out on the splash asks first', (tester) async {
+    await startApp(tester);
+    await logIn(tester);
+    server.status = 500;
+    await startApp(tester);
+
+    final logOut = find.widgetWithText(TextButton, l10n.logOut);
+    await tap(tester, logOut);
+    expect(find.text(l10n.logOutQuestion), findsOneWidget);
+    await tap(tester, find.widgetWithText(TextButton, l10n.cancel));
+    expect(store.token, isNotNull);
+
+    await tap(tester, logOut);
+    await tap(
+      tester,
+      find.descendant(of: find.byType(AlertDialog), matching: logOut),
+    );
+    expect(store.token, isNull);
+    expect(find.text(l10n.mobileTitle), findsOneWidget);
+  });
+
+  testWidgets('the number cannot be changed while a code is being checked', (
+    tester,
+  ) async {
+    await startApp(tester);
+    await toOtp(tester);
+    await enter(tester, '123456');
+    final held = server.hold = Completer<void>();
+    await tester.tap(button(l10n.verify));
+    await tester.pump();
+
+    final change = find.widgetWithText(TextButton, l10n.changeNumber);
+    expect(enabled(tester, change), isFalse);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(find.text(l10n.codeTitle), findsOneWidget);
+
+    held.complete();
+    await settle(tester);
+    expect(find.byType(NavigationBar), findsOneWidget);
+  });
+
+  testWidgets('back from the offline view on the code screen keeps the form', (
+    tester,
+  ) async {
+    await startApp(tester);
+    await toOtp(tester);
+    await tester.pump(const Duration(seconds: 10));
+    await enter(tester, '123456');
+    server.offline = true;
+    await tap(tester, button(l10n.verify));
+    expect(find.text(l10n.offlineTitle), findsOneWidget);
+
+    await back(tester);
+    expect(find.text(l10n.codeTitle), findsOneWidget);
+    // The countdown went on rather than starting again.
+    expect(find.textContaining(RegExp(r' 0:(1\d|20)$')), findsOneWidget);
+    expect(find.text('123456'), findsOneWidget);
+  });
+
+  testWidgets('the selected tab starts again in another business', (
+    tester,
+  ) async {
+    server.businesses = [owner, manager];
+    await startApp(tester);
+    await logIn(tester);
+    await tap(tester, find.text(owner.name));
+
+    int selected() =>
+        tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex;
+    await tap(tester, find.text(l10n.tabAttendance));
+    expect(selected(), 1);
+    await tap(tester, title(owner.name));
+    await tap(tester, find.text(manager.name));
+    expect(selected(), 0);
+  });
+
+  testWidgets('the title that switches business is named and large enough', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    server.businesses = [owner, manager];
+    await startApp(tester);
+    await logIn(tester);
+    await tap(tester, find.text(owner.name));
+
+    final named = find.bySemanticsLabel(RegExp(l10n.switchBusiness));
+    expect(named, findsOneWidget);
+    expect(
+      tester
+          .getSize(
+            find
+                .descendant(
+                  of: find.byType(AppBar),
+                  matching: find.byType(InkWell),
+                )
+                .first,
+          )
+          .height,
+      greaterThanOrEqualTo(48),
+    );
+    semantics.dispose();
+  });
+
+  testWidgets('no overflow with text that does not scale evenly', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    scaler = const NonLinearScaler();
+
+    await tour(tester);
+    expect(seen, containsAll([l10n.logOutQuestion, longName]));
+  });
+
+  // Last in this file: it loads the real font, which stays loaded.
+  testWidgets('tab labels are whole words at the caption size', (tester) async {
+    final font = FontLoader('Noto Sans');
+    for (final weight in ['Medium', 'Bold']) {
+      font.addFont(
         Future.value(
           ByteData.sublistView(
-            File('assets/fonts/NotoSans-Medium.ttf').readAsBytesSync(),
+            File('assets/fonts/NotoSans-$weight.ttf').readAsBytesSync(),
           ),
         ),
       );
+    }
     await font.load();
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     addTearDown(tester.platformDispatcher.clearAllTestValues);
 
-    for (final (width, scale) in [(360.0, 1.0), (360.0, 2.0), (320.0, 1.0)]) {
-      tester.view.physicalSize = Size(width, 640);
-      tester.platformDispatcher.textScaleFactorTestValue = scale;
-      store = MemoryStore();
-      await startApp(tester);
-      await logIn(tester);
-      for (final label in tabLabels(tester)) {
-        final paragraph = tester.renderObject<RenderParagraph>(
-          find.descendant(
-            of: find.byType(NavigationBar),
-            matching: find.text(label),
-          ),
-        );
-        final lines = paragraph
-            .getBoxesForSelection(
-              TextSelection(baseOffset: 0, extentOffset: label.length),
-            )
-            .map((box) => box.top)
-            .toSet();
-        expect(lines, hasLength(1), reason: '$label at $width, $scale');
+    for (final width in [320.0, 360.0, 412.0]) {
+      for (final scale in [1.0, 2.0]) {
+        for (final bold in [false, true]) {
+          final reason = 'width $width, scale $scale, bold $bold';
+          tester.view.physicalSize = Size(width, 640);
+          tester.platformDispatcher.textScaleFactorTestValue = scale;
+          tester.platformDispatcher.accessibilityFeaturesTestValue =
+              FakeAccessibilityFeatures(boldText: bold);
+          store = MemoryStore();
+          await startApp(tester);
+          await logIn(tester);
+          final bar = tester.getRect(find.byType(NavigationBar));
+          expect(tabLabels(tester), hasLength(5));
+
+          for (final label in tabLabels(tester)) {
+            final text = find.descendant(
+              of: find.byType(NavigationBar),
+              matching: find.text(label),
+            );
+            final paragraph = tester.renderObject<RenderParagraph>(
+              find.descendant(of: text, matching: find.byType(RichText)),
+            );
+            final why = '$label at $reason';
+            expect(paragraph.text.style!.fontSize, 13, reason: why);
+            // Narrower than 360 is the one place a label may be smaller.
+            expect(
+              paragraph.textScaler.scale(13),
+              greaterThanOrEqualTo(width >= 360 ? 13 : 11),
+              reason: why,
+            );
+            final lines = paragraph
+                .getBoxesForSelection(
+                  TextSelection(baseOffset: 0, extentOffset: label.length),
+                )
+                .map((box) => box.top)
+                .toSet();
+            expect(lines, hasLength(1), reason: why);
+            final rect = tester.getRect(text);
+            expect(rect.width, lessThanOrEqualTo(width / 5), reason: why);
+            expect(rect.bottom, lessThanOrEqualTo(bar.bottom), reason: why);
+          }
+        }
       }
     }
   });

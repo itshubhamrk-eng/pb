@@ -124,6 +124,15 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
 
   void _toMobileNumber() => context.go(Routes.login);
 
+  /// Out of the offline view first, then to the mobile number; not while the code is being checked.
+  void _back() {
+    if (_retry != null) {
+      setState(() => _retry = null);
+    } else if (!_verifying) {
+      _toMobileNumber();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
@@ -134,14 +143,14 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (popped, _) {
-        if (!popped) _toMobileNumber();
+        if (!popped) _back();
       },
       child: Scaffold(
         appBar: AppBar(
           leading: IconButton(
             tooltip: l10n.back,
             icon: const BackButtonIcon(),
-            onPressed: _toMobileNumber,
+            onPressed: _verifying ? null : _back,
           ),
         ),
         body: _retry != null
@@ -154,7 +163,7 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
                   Align(
                     alignment: AlignmentDirectional.centerStart,
                     child: TextButton(
-                      onPressed: _toMobileNumber,
+                      onPressed: _verifying ? null : _toMobileNumber,
                       child: Text(l10n.changeNumber),
                     ),
                   ),

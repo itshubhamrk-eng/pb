@@ -73,6 +73,8 @@ void main() {
     expect(card.side.width, 1);
     expect(card.side.color, const Color(0xFFE2E5EA));
     expect(t.cardTheme.elevation, 0);
+    // Card edges line up with headings and buttons on the screen padding.
+    expect(t.cardTheme.margin, EdgeInsets.zero);
 
     final input = t.inputDecorationTheme.enabledBorder! as OutlineInputBorder;
     expect(input.borderRadius, BorderRadius.circular(10));

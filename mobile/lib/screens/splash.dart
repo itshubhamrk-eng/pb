@@ -5,6 +5,7 @@ import '../api/api_error.dart';
 import '../auth/session_controller.dart';
 import '../l10n/app_localizations.dart';
 import '../theme/tokens.dart';
+import '../widgets/confirm_log_out.dart';
 import '../widgets/state_views.dart';
 
 /// Shown while the login is being restored, and when that did not work.
@@ -41,7 +42,9 @@ class SplashScreen extends ConsumerWidget {
         Padding(
           padding: const EdgeInsets.all(AppSpace.screen),
           child: TextButton(
-            onPressed: controller.logout,
+            onPressed: () async {
+              if (await confirmLogOut(context)) await controller.logout();
+            },
             child: Text(l10n.logOut),
           ),
         ),

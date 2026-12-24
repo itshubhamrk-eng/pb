@@ -6,6 +6,7 @@ import '../auth/session_controller.dart';
 import '../l10n/app_localizations.dart';
 import '../router.dart';
 import '../theme/tokens.dart';
+import '../widgets/confirm_log_out.dart';
 import '../widgets/primary_button.dart';
 import '../widgets/screen_body.dart';
 import 'labels.dart';
@@ -21,26 +22,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   bool _leaving = false;
 
   Future<void> _logOut() async {
-    final l10n = AppLocalizations.of(context);
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        scrollable: true,
-        title: Text(l10n.logOutQuestion),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialog).pop(false),
-            child: Text(l10n.cancel),
-          ),
-          TextButton(
-            style: TextButton.styleFrom(foregroundColor: AppColors.error),
-            onPressed: () => Navigator.of(dialog).pop(true),
-            child: Text(l10n.logOut),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
+    if (!await confirmLogOut(context) || !mounted) return;
     setState(() => _leaving = true);
     // Always ends logged out, and the router then leaves this screen.
     await ref.read(sessionControllerProvider.notifier).logout();
@@ -90,7 +72,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             if (entries.isNotEmpty) ...[
               Text(l10n.yourBusinesses, style: textTheme.titleSmall),
               const SizedBox(height: AppSpace.s8),
-              for (final entry in entries)
+              for (final entry in entries) ...[
                 Card(
                   child: Padding(
                     padding: const EdgeInsets.all(AppSpace.s16),
@@ -104,7 +86,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                     ),
                   ),
                 ),
-              const SizedBox(height: AppSpace.s16),
+                const SizedBox(height: AppSpace.s8),
+              ],
+              const SizedBox(height: AppSpace.s8),
             ],
             if (session.contextCount > 1) ...[
               PrimaryButton(

@@ -29,19 +29,26 @@ class _BusinessSwitcherScreenState
   /// Choosing the only context, so there is no list to show.
   bool _automatic = false;
 
+  /// The business in use was refused elsewhere in the app.
+  bool _removed = false;
+
+  /// Opened with only one place to work, which is taken without showing the list.
+  bool _onlyOne = false;
+
   /// What went wrong, and the row to try again.
   ({Object error, int? tenantId})? _failure;
 
   @override
   void initState() {
     super.initState();
+    _removed = ref.read(sessionControllerProvider.notifier).takeAccessRemoved();
     final session = ref.read(sessionControllerProvider).value;
     if (session == null ||
         session.hasChosenContext ||
         session.contextCount != 1) {
       return;
     }
-    _automatic = true;
+    _automatic = _onlyOne = true;
     final tenantId = session.superAdmin
         ? null
         : session.businesses.single.tenantId;
@@ -57,7 +64,14 @@ class _BusinessSwitcherScreenState
     });
     try {
       await ref.read(sessionControllerProvider.notifier).choose(tenantId);
-      if (mounted) context.go(Routes.home);
+      if (!mounted) return;
+      // The list, and so the notice on it, was never shown: say it on the way in.
+      if (_removed && _onlyOne) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(AppLocalizations.of(context).accessRemoved)),
+        );
+      }
+      context.go(Routes.home);
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -71,6 +85,11 @@ class _BusinessSwitcherScreenState
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
+    ref.listen(sessionControllerProvider, (_, _) {
+      if (ref.read(sessionControllerProvider.notifier).takeAccessRemoved()) {
+        setState(() => _removed = true);
+      }
+    });
     final session = ref.watch(sessionControllerProvider).value;
     final chosen = session?.hasChosenContext ?? false;
     final failure = _failure;
@@ -120,6 +139,10 @@ class _BusinessSwitcherScreenState
     final failure = _failure;
     return ScreenBody(
       children: [
+        if (_removed && failure?.error is! Forbidden) ...[
+          _FailureCard(message: l10n.accessRemoved),
+          const SizedBox(height: AppSpace.s8),
+        ],
         if (failure != null) ...[
           _FailureCard(
             message: failure.error is Forbidden
@@ -131,19 +154,23 @@ class _BusinessSwitcherScreenState
           ),
           const SizedBox(height: AppSpace.s8),
         ],
-        if (session.superAdmin)
+        if (session.superAdmin) ...[
           _row(
             name: l10n.roleSuperAdmin,
             tenantId: null,
             current: session.superAdminContext,
           ),
-        for (final b in session.businesses)
+          const SizedBox(height: AppSpace.s8),
+        ],
+        for (final b in session.businesses) ...[
           _row(
             name: b.name,
             role: roleLabel(l10n, b.role),
             tenantId: b.tenantId,
             current: session.current?.tenantId == b.tenantId,
           ),
+          const SizedBox(height: AppSpace.s8),
+        ],
         if (session.contextCount == 0)
           EmptyView(message: l10n.noBusinessMessage),
       ],
