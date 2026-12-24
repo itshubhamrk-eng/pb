@@ -21,9 +21,10 @@ class LoadingView extends StatelessWidget {
 }
 
 class EmptyView extends StatelessWidget {
-  const EmptyView({super.key, required this.message});
+  const EmptyView({super.key, this.message});
 
-  final String message;
+  /// What to do about it, if there is anything to say.
+  final String? message;
 
   @override
   Widget build(BuildContext context) => _MessageView(
@@ -81,13 +82,13 @@ class NoPermissionView extends StatelessWidget {
 class _MessageView extends StatelessWidget {
   const _MessageView({
     required this.title,
-    required this.message,
+    this.message,
     this.icon,
     this.onRetry,
   });
 
   final String title;
-  final String message;
+  final String? message;
   final IconData? icon;
   final VoidCallback? onRetry;
 
@@ -101,12 +102,16 @@ class _MessageView extends StatelessWidget {
           const SizedBox(height: AppSpace.s12),
         ],
         Text(title, style: textTheme.titleMedium, textAlign: TextAlign.center),
-        const SizedBox(height: AppSpace.s8),
-        Text(
-          message,
-          style: textTheme.bodyLarge!.copyWith(color: AppColors.secondaryText),
-          textAlign: TextAlign.center,
-        ),
+        if (message != null) ...[
+          const SizedBox(height: AppSpace.s8),
+          Text(
+            message!,
+            style: textTheme.bodyLarge!.copyWith(
+              color: AppColors.secondaryText,
+            ),
+            textAlign: TextAlign.center,
+          ),
+        ],
         if (onRetry != null) ...[
           const SizedBox(height: AppSpace.s24),
           PrimaryButton(

@@ -138,6 +138,17 @@ ThemeData buildTheme() => ThemeData(
       side: const BorderSide(color: AppColors.border),
     ),
   ),
+  // No letter spacing: five tabs share the width of a small phone.
+  navigationBarTheme: NavigationBarThemeData(
+    labelTextStyle: WidgetStateProperty.resolveWith(
+      (states) => _textTheme.labelMedium!.copyWith(
+        letterSpacing: 0,
+        color: states.contains(WidgetState.selected)
+            ? AppColors.text
+            : AppColors.secondaryText,
+      ),
+    ),
+  ),
   dividerTheme: const DividerThemeData(color: AppColors.border, thickness: 1),
   inputDecorationTheme: InputDecorationThemeData(
     filled: true,

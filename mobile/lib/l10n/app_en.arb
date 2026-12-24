@@ -1,17 +1,243 @@
 {
   "@@locale": "en",
   "appName": "StaffBook",
+  "@appName": {
+    "description": "Name of the app"
+  },
   "loading": "Loading",
+  "@loading": {
+    "description": "Shown under the progress circle"
+  },
   "buttonBusy": "{label}, loading",
   "@buttonBusy": {
     "description": "Screen reader label of a button that is working",
-    "placeholders": { "label": { "type": "String" } }
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
   },
   "retry": "Try again",
+  "@retry": {
+    "description": "Button that tries the failed action again"
+  },
   "nothingHereYet": "Nothing here yet",
+  "@nothingHereYet": {
+    "description": "Title of an empty screen or tab"
+  },
   "errorTitle": "Something went wrong",
+  "@errorTitle": {
+    "description": "Title of the error view"
+  },
   "offlineTitle": "You are offline",
+  "@offlineTitle": {
+    "description": "Title when there is no internet"
+  },
   "offlineMessage": "Check your internet connection and try again.",
+  "@offlineMessage": {
+    "description": "Message when there is no internet"
+  },
   "noPermissionTitle": "No access",
-  "noPermissionMessage": "You do not have permission to see this. Ask the business owner."
+  "@noPermissionTitle": {
+    "description": "Title when the person may not see a screen"
+  },
+  "noPermissionMessage": "You do not have permission to see this. Ask the business owner.",
+  "@noPermissionMessage": {
+    "description": "Message when the person may not see a screen"
+  },
+  "chooseLanguage": "Choose language",
+  "@chooseLanguage": {
+    "description": "Title of the language screen"
+  },
+  "languageEnglish": "English",
+  "@languageEnglish": {
+    "description": "Name of the English language, in English"
+  },
+  "continueButton": "Continue",
+  "@continueButton": {
+    "description": "Button that goes to the next screen"
+  },
+  "mobileTitle": "Enter your mobile number",
+  "@mobileTitle": {
+    "description": "Heading of the login screen"
+  },
+  "mobileLabel": "Mobile number",
+  "@mobileLabel": {
+    "description": "Label of the mobile number field"
+  },
+  "countryCode": "+91",
+  "@countryCode": {
+    "description": "Country code shown before the mobile number"
+  },
+  "sendCode": "Send code",
+  "@sendCode": {
+    "description": "Button that sends the login code by SMS"
+  },
+  "invalidNumber": "Enter a valid mobile number.",
+  "@invalidNumber": {
+    "description": "The server refused the mobile number"
+  },
+  "tooManyTries": "Too many tries. Wait a few minutes and try again.",
+  "@tooManyTries": {
+    "description": "Rate limit message"
+  },
+  "somethingWrong": "Something went wrong. Try again.",
+  "@somethingWrong": {
+    "description": "Any other failure"
+  },
+  "codeTitle": "Enter the code",
+  "@codeTitle": {
+    "description": "Heading of the code screen"
+  },
+  "codeSentTo": "We sent a 6-digit code to {number}",
+  "@codeSentTo": {
+    "description": "Where the code went",
+    "placeholders": {
+      "number": {
+        "type": "String"
+      }
+    }
+  },
+  "maskedMobile": "+91\u00a0******{last4}",
+  "@maskedMobile": {
+    "description": "Mobile number with all but the last four digits hidden",
+    "placeholders": {
+      "last4": {
+        "type": "String"
+      }
+    }
+  },
+  "changeNumber": "Change number",
+  "@changeNumber": {
+    "description": "Goes back to the mobile number screen"
+  },
+  "codeLabel": "6-digit code",
+  "@codeLabel": {
+    "description": "Label of the code field"
+  },
+  "verify": "Verify",
+  "@verify": {
+    "description": "Button that checks the code"
+  },
+  "wrongCode": "Wrong or expired code",
+  "@wrongCode": {
+    "description": "The code was refused"
+  },
+  "resendIn": "Resend code in {time}",
+  "@resendIn": {
+    "description": "Countdown before a new code can be asked for",
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "resendCode": "Resend code",
+  "@resendCode": {
+    "description": "Button that sends a new code"
+  },
+  "back": "Back",
+  "@back": {
+    "description": "Tooltip of the back button"
+  },
+  "chooseBusiness": "Choose business",
+  "@chooseBusiness": {
+    "description": "Title of the business switcher"
+  },
+  "current": "Current",
+  "@current": {
+    "description": "Marks the business in use"
+  },
+  "accessRemoved": "You no longer have access to that business",
+  "@accessRemoved": {
+    "description": "The chosen business refused the person"
+  },
+  "noBusinessMessage": "You are not part of a business yet. Ask the owner to add your mobile number.",
+  "@noBusinessMessage": {
+    "description": "Switcher of a person without a business"
+  },
+  "roleOwner": "Owner",
+  "@roleOwner": {
+    "description": "Role of a person in a business"
+  },
+  "roleManager": "Manager",
+  "@roleManager": {
+    "description": "Role of a person in a business"
+  },
+  "roleStaff": "Staff",
+  "@roleStaff": {
+    "description": "Role of a person in a business"
+  },
+  "roleSuperAdmin": "Super admin",
+  "@roleSuperAdmin": {
+    "description": "Role of the people who run StaffBook"
+  },
+  "switchBusiness": "Switch business",
+  "@switchBusiness": {
+    "description": "Opens the business switcher"
+  },
+  "profile": "Profile",
+  "@profile": {
+    "description": "Tooltip of the profile button and title of the profile screen"
+  },
+  "formattedMobile": "+91 {first} {last}",
+  "@formattedMobile": {
+    "description": "The person's own mobile number",
+    "placeholders": {
+      "first": {
+        "type": "String"
+      },
+      "last": {
+        "type": "String"
+      }
+    }
+  },
+  "yourBusinesses": "Your businesses",
+  "@yourBusinesses": {
+    "description": "Heading of the list of businesses in the profile"
+  },
+  "logOut": "Log out",
+  "@logOut": {
+    "description": "Button that ends the login"
+  },
+  "logOutQuestion": "Log out of StaffBook?",
+  "@logOutQuestion": {
+    "description": "Confirmation before logging out"
+  },
+  "cancel": "Cancel",
+  "@cancel": {
+    "description": "Closes a dialog without doing anything"
+  },
+  "tabHome": "Home",
+  "@tabHome": {
+    "description": "Bottom tab"
+  },
+  "tabAttendance": "Attendance",
+  "@tabAttendance": {
+    "description": "Bottom tab"
+  },
+  "tabStaff": "Staff",
+  "@tabStaff": {
+    "description": "Bottom tab"
+  },
+  "tabSalary": "Salary",
+  "@tabSalary": {
+    "description": "Bottom tab"
+  },
+  "tabLeave": "Leave",
+  "@tabLeave": {
+    "description": "Bottom tab"
+  },
+  "tabBusinesses": "Businesses",
+  "@tabBusinesses": {
+    "description": "Bottom tab"
+  },
+  "tabPayments": "Payments",
+  "@tabPayments": {
+    "description": "Bottom tab"
+  },
+  "tabMore": "More",
+  "@tabMore": {
+    "description": "Bottom tab"
+  }
 }
