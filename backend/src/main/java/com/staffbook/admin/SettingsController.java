@@ -36,8 +36,11 @@ class SettingsController {
   @PutMapping("/settings")
   void rules(@Valid @RequestBody Rules r) {
     var before = store.settings();
-    store.db.sql("UPDATE settings SET late_fine = ?, radius = ?, selfie_days = ?, leave_days = ? WHERE id = 1")
-        .params(r.lateFine(), r.radius(), r.selfieDays(), r.leaveDays()).update();
+    store.db.sql("""
+        UPDATE settings SET late_fine = :fine, radius = :radius, selfie_days = :selfieDays, leave_days = :leaveDays
+        WHERE tenant_id = :tenant""")
+        .param("fine", r.lateFine()).param("radius", r.radius()).param("selfieDays", r.selfieDays())
+        .param("leaveDays", r.leaveDays()).update();
     store.changed();
     audit.log("settings.changed", "rules", r + ", before " + before);
   }
@@ -47,16 +50,21 @@ class SettingsController {
   void statutory(@Valid @RequestBody Statutory s) {
     var before = store.settings();
     store.db.sql("""
-        UPDATE settings SET pf_rate = ?, pf_ceiling = ?, esi_rate = ?, esi_employer_rate = ?, esi_ceiling = ?,
-          pt_amount = ?, pt_above = ? WHERE id = 1""")
-        .params(s.pfRate(), s.pfCeiling(), s.esiRate(), s.esiEmployerRate(), s.esiCeiling(), s.ptAmount(), s.ptAbove()).update();
+        UPDATE settings SET pf_rate = :pfRate, pf_ceiling = :pfCeiling, esi_rate = :esiRate,
+          esi_employer_rate = :esiEmployerRate, esi_ceiling = :esiCeiling, pt_amount = :ptAmount, pt_above = :ptAbove
+        WHERE tenant_id = :tenant""")
+        .param("pfRate", s.pfRate()).param("pfCeiling", s.pfCeiling()).param("esiRate", s.esiRate())
+        .param("esiEmployerRate", s.esiEmployerRate()).param("esiCeiling", s.esiCeiling())
+        .param("ptAmount", s.ptAmount()).param("ptAbove", s.ptAbove()).update();
     store.changed();
     audit.log("settings.changed", "PF, ESI and professional tax", s + ", before " + before);
   }
 
   @PutMapping("/settings/shop")
   void shop(@Valid @RequestBody Shop s) {
-    store.db.sql("UPDATE settings SET shop_lat = ?, shop_lng = ? WHERE id = 1").params(s.lat(), s.lng()).update();
+    store.settings(); // makes sure the row is there
+    store.db.sql("UPDATE settings SET shop_lat = :lat, shop_lng = :lng WHERE tenant_id = :tenant")
+        .param("lat", s.lat()).param("lng", s.lng()).update();
     audit.log("settings.changed", "shop location", s);
   }
 

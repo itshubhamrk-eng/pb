@@ -1,6 +1,7 @@
 package com.staffbook.time;
 
 import static com.staffbook.common.Errors.bad;
+import static com.staffbook.common.Errors.missing;
 
 import com.staffbook.common.Audit;
 import com.staffbook.common.Store;
@@ -10,6 +11,7 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
 /** Shifts and holidays. */
@@ -40,36 +42,47 @@ class ScheduleController {
   void addShift(@Valid @RequestBody NewShift s) {
     if (s.start().equals(s.end())) throw bad("Start and end time are the same");
     try {
-      store.db.sql("INSERT INTO shift (name, start_time, end_time, grace_minutes, weekly_off) VALUES (?, ?, ?, ?, ?)")
-          .params(s.name().trim(), s.start(), s.end(), s.graceMinutes(), s.weeklyOff()).update();
+      store.db.sql("""
+          INSERT INTO shift (tenant_id, name, start_time, end_time, grace_minutes, weekly_off)
+          VALUES (:tenant, :name, :start, :end, :grace, :weeklyOff)""")
+          .param("name", s.name().trim()).param("start", s.start()).param("end", s.end())
+          .param("grace", s.graceMinutes()).param("weeklyOff", s.weeklyOff()).update();
     } catch (DuplicateKeyException e) {
       throw bad("A shift with that name exists");
     }
     audit.log("shift.added", s.name(), s);
   }
 
+  /** Its staff are left without a shift. */
   @DeleteMapping("/shifts/{id}")
+  @Transactional
   void removeShift(@PathVariable long id) {
-    store.db.sql("DELETE FROM shift WHERE id = ?").param(id).update();
+    store.db.sql("UPDATE staff SET shift_id = NULL WHERE tenant_id = :tenant AND shift_id = :id").param("id", id).update();
+    if (store.db.sql("DELETE FROM shift WHERE tenant_id = :tenant AND id = :id").param("id", id).update() == 0)
+      throw missing("Unknown shift");
     store.changed();
     audit.log("shift.removed", String.valueOf(id), "");
   }
 
   @GetMapping("/holidays")
   List<Map<String, Object>> holidays() {
-    return store.db.sql("SELECT DATE_FORMAT(day, '%Y-%m-%d') AS day, name FROM holiday ORDER BY day DESC").query().listOfRows();
+    return store.db.sql("""
+        SELECT DATE_FORMAT(day, '%Y-%m-%d') AS day, name FROM holiday WHERE tenant_id = :tenant ORDER BY day DESC""")
+        .query().listOfRows();
   }
 
   @PostMapping("/holidays")
   void addHoliday(@Valid @RequestBody Holiday h) {
-    store.db.sql("INSERT INTO holiday (day, name) VALUES (?, ?) ON DUPLICATE KEY UPDATE name = ?")
-        .params(h.day(), h.name().trim(), h.name().trim()).update();
+    store.db.sql("""
+        INSERT INTO holiday (tenant_id, day, name) VALUES (:tenant, :day, :name) ON DUPLICATE KEY UPDATE name = :name""")
+        .param("day", h.day()).param("name", h.name().trim()).update();
     audit.log("holiday.added", h.day().toString(), h.name());
   }
 
   @DeleteMapping("/holidays/{day}")
   void removeHoliday(@PathVariable LocalDate day) {
-    store.db.sql("DELETE FROM holiday WHERE day = ?").param(day).update();
+    if (store.db.sql("DELETE FROM holiday WHERE tenant_id = :tenant AND day = :day").param("day", day).update() == 0)
+      throw missing("Unknown holiday");
     audit.log("holiday.removed", day.toString(), "");
   }
 }

@@ -7,12 +7,12 @@ import com.staffbook.common.Audit;
 import com.staffbook.common.Notices;
 import com.staffbook.common.Scope;
 import com.staffbook.common.Store;
+import com.staffbook.tenancy.Caller;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.util.*;
-import org.springframework.security.core.Authentication;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
@@ -44,9 +44,9 @@ class AttendanceController {
   }
 
   @GetMapping("/attendance/{date}")
-  List<Map<String, Object>> list(Authentication auth, @PathVariable LocalDate date) {
+  List<Map<String, Object>> list(Caller caller, @PathVariable LocalDate date) {
     var rows = new ArrayList<Map<String, Object>>();
-    for (var s : scope.visible(auth, store.everyone())) {
+    for (var s : scope.visible(caller, store.everyone())) {
       var mark = store.mark(s.id(), date);
       if (!s.active() && mark.isEmpty()) continue;
       var row = new LinkedHashMap<String, Object>();
@@ -64,11 +64,11 @@ class AttendanceController {
 
   /** The latest check-in photo for that person and day. */
   @GetMapping(value = "/attendance/{date}/{id}/selfie", produces = "image/jpeg")
-  byte[] selfie(Authentication auth, @PathVariable LocalDate date, @PathVariable long id) {
-    scope.staff(auth, id);
+  byte[] selfie(Caller caller, @PathVariable LocalDate date, @PathVariable long id) {
+    scope.staff(caller, id);
     return selfies.read(store.db.sql("""
-        SELECT selfie FROM punch WHERE staff_id = ? AND work_date = ? AND selfie IS NOT NULL ORDER BY id DESC LIMIT 1""")
-        .params(id, date).query(String.class).optional().orElse(null));
+        SELECT selfie FROM punch WHERE tenant_id = :tenant AND staff_id = :staff AND work_date = :day AND selfie IS NOT NULL
+        ORDER BY id DESC LIMIT 1""").param("staff", id).param("day", date).query(String.class).optional().orElse(null));
   }
 
   private void editable(long staffId, LocalDate date) {
@@ -79,8 +79,8 @@ class AttendanceController {
   /** The owner's entry wins over check-ins. Changing something already recorded needs a reason. */
   @PutMapping("/attendance/{date}/{id}")
   @Transactional
-  void mark(Authentication auth, @PathVariable LocalDate date, @PathVariable long id, @Valid @RequestBody Mark m) {
-    var staff = scope.staff(auth, id);
+  void mark(Caller caller, @PathVariable LocalDate date, @PathVariable long id, @Valid @RequestBody Mark m) {
+    var staff = scope.staff(caller, id);
     editable(id, date);
     var before = store.mark(id, date);
     boolean correction = changes(before.get("status"), m.status()) || changes(before.get("checkIn"), m.checkIn())
@@ -89,12 +89,12 @@ class AttendanceController {
     if (correction && reason == null) throw bad("Give a reason for the correction");
     Integer worked = m.checkIn() == null || m.checkOut() == null ? null : WorkTime.between(m.checkIn(), m.checkOut());
     store.db.sql("""
-        INSERT INTO attendance (staff_id, work_date, status, ot_hours, check_in, check_out, worked_minutes, note)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        ON DUPLICATE KEY UPDATE status = ?, ot_hours = ?, check_in = ?, check_out = ?, worked_minutes = ?,
-          note = COALESCE(?, note), pending_note = NULL""")
-        .params(id, date, m.status(), m.otHours(), m.checkIn(), m.checkOut(), worked, reason,
-            m.status(), m.otHours(), m.checkIn(), m.checkOut(), worked, reason).update();
+        INSERT INTO attendance (tenant_id, staff_id, work_date, status, ot_hours, check_in, check_out, worked_minutes, note)
+        VALUES (:tenant, :staff, :day, :status, :otHours, :in, :out, :worked, :reason)
+        ON DUPLICATE KEY UPDATE status = :status, ot_hours = :otHours, check_in = :in, check_out = :out,
+          worked_minutes = :worked, note = COALESCE(:reason, note), pending_note = NULL""")
+        .param("staff", id).param("day", date).param("status", m.status()).param("otHours", m.otHours())
+        .param("in", m.checkIn()).param("out", m.checkOut()).param("worked", worked).param("reason", reason).update();
     store.changed();
     audit.log("attendance.set", staff.name(), date + " " + m + ", before " + before);
   }
@@ -106,15 +106,15 @@ class AttendanceController {
   /** Skips people on a day off and months already finalised. */
   @PostMapping("/attendance/{date}/all-present")
   @Transactional
-  void allPresent(Authentication auth, @PathVariable LocalDate date) {
+  void allPresent(Caller caller, @PathVariable LocalDate date) {
     if (date.isAfter(LocalDate.now(clock))) throw bad("That date is in the future");
     int marked = 0;
-    for (var s : scope.visible(auth, store.activeStaff())) {
+    for (var s : scope.visible(caller, store.activeStaff())) {
       if (store.isFinal(s.id(), date) || store.dayOff(s, date) != null || store.mark(s.id(), date).get("status") != null) continue;
       store.db.sql("""
-          INSERT INTO attendance (staff_id, work_date, status) VALUES (?, ?, 'P')
+          INSERT INTO attendance (tenant_id, staff_id, work_date, status) VALUES (:tenant, :staff, :day, 'P')
           ON DUPLICATE KEY UPDATE status = 'P', pending_note = NULL""")
-          .params(s.id(), date).update();
+          .param("staff", s.id()).param("day", date).update();
       marked++;
     }
     store.changed();
@@ -123,9 +123,9 @@ class AttendanceController {
 
   @PostMapping("/checkins/{id}/{decision}")
   @Transactional
-  void decide(Authentication auth, @PathVariable long id, @PathVariable String decision) {
+  void decide(Caller caller, @PathVariable long id, @PathVariable String decision) {
     LocalDate today = LocalDate.now(clock);
-    var staff = scope.staff(auth, id);
+    var staff = scope.staff(caller, id);
     // A night shift can still be waiting from yesterday.
     LocalDate date = store.mark(id, today).get("pending") == null ? today.minusDays(1) : today;
     editable(id, date);
@@ -133,13 +133,16 @@ class AttendanceController {
     if (mark.get("pending") == null) throw conflict("Nothing is waiting for approval");
     if (decision.equals("approve")) {
       String in = (String) mark.get("requestedAt");
-      store.db.sql("UPDATE attendance SET status = ?, check_in = ?, pending_note = NULL WHERE staff_id = ? AND work_date = ?")
-          .params(attendance.statusFor(staff, date, in, (String) mark.get("checkOut")), in, id, date).update();
+      store.db.sql("""
+          UPDATE attendance SET status = :status, check_in = :in, pending_note = NULL
+          WHERE tenant_id = :tenant AND staff_id = :staff AND work_date = :day""")
+          .param("status", attendance.statusFor(staff, date, in, (String) mark.get("checkOut"))).param("in", in)
+          .param("staff", id).param("day", date).update();
     } else if (decision.equals("reject")) {
       store.db.sql("""
           UPDATE attendance SET pending_note = NULL, requested_at = NULL, check_out = NULL, worked_minutes = NULL
-          WHERE staff_id = ? AND work_date = ?""")
-          .params(id, date).update();
+          WHERE tenant_id = :tenant AND staff_id = :staff AND work_date = :day""")
+          .param("staff", id).param("day", date).update();
     } else {
       throw bad("Unknown decision");
     }

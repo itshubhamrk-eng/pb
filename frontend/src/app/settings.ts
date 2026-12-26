@@ -1,7 +1,7 @@
 import { Component, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
-import { Api, download, locate, today } from './api';
+import { Api, locate } from './api';
 import { ChangePassword } from './password';
 import { BranchSettings } from './branches';
 import { ScheduleSettings } from './schedule';
@@ -43,10 +43,6 @@ interface Values { lateFine: number; radius: number; selfieDays: number; leaveDa
     <a class="card btn" routerLink="/history">History of changes</a>
     <h2>Password</h2>
     <change-password />
-    <h2>Backup</h2>
-    <div class="card"><span class="mu">The server keeps hourly and daily copies. Download one to keep on another device.</span>
-      <button class="pri" (click)="backup()">Download backup</button>
-      <label>Restore from a backup file</label><input type="file" accept=".json" (change)="restore($any($event.target))"></div>
     <button class="small" (click)="api.logout()">Log out</button>`,
 })
 export class Settings {
@@ -74,20 +70,5 @@ export class Settings {
     await this.api.call('PUT', '/api/settings/shop', here);
     await this.load();
     this.api.toast('Shop location saved');
-  }
-
-  async backup() {
-    download(`staffbook-backup-${today()}.json`, JSON.stringify(await this.api.call('GET', '/api/backup')), 'application/json');
-  }
-
-  async restore(input: HTMLInputElement) {
-    const file = input.files?.[0];
-    input.value = '';
-    if (!file || !confirm('Replace all current data with this backup?')) return;
-    let data: unknown;
-    try { data = JSON.parse(await file.text()); } catch { return this.api.toast('Not a backup file'); }
-    await this.api.call('POST', '/api/restore', data);
-    await this.load();
-    this.api.toast('Backup restored');
   }
 }

@@ -4,6 +4,7 @@ import static com.staffbook.common.Errors.bad;
 
 import com.staffbook.common.Store;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -65,16 +66,34 @@ class SelfieStore {
     }
   }
 
+  /** Each business has its own number of days. */
   @Scheduled(initialDelayString = "PT1M", fixedDelayString = "P1D")
   void deleteOld() throws IOException {
-    var keep = Duration.ofDays(store.settings().selfieDays());
-    store.db.sql("UPDATE punch SET selfie = NULL WHERE selfie IS NOT NULL AND at < ?")
-        .param(LocalDateTime.ofInstant(clock.instant().minus(keep), ZoneOffset.UTC)).update();
-    if (!Files.isDirectory(dir)) return;
+    int longest = 0;
+    for (long tenant : store.db.tenants()) longest = Math.max(longest, store.db.asTenant(tenant, this::deleteOldOfTenant));
+    if (longest == 0 || !Files.isDirectory(dir)) return;
+    // Photos no punch refers to, left by a check-in that failed. Nobody keeps anything for longer than this.
+    var keep = Duration.ofDays(longest);
     try (var files = Files.list(dir)) {
       for (var file : files.toList()) {
         if (Files.getLastModifiedTime(file).toInstant().isBefore(clock.instant().minus(keep))) Files.delete(file);
       }
     }
+  }
+
+  /** Returns the number of days this business keeps its photos. */
+  private int deleteOldOfTenant() {
+    int days = store.settings().selfieDays();
+    var before = LocalDateTime.ofInstant(clock.instant().minus(Duration.ofDays(days)), ZoneOffset.UTC);
+    var names = store.db.sql("SELECT selfie FROM punch WHERE tenant_id = :tenant AND selfie IS NOT NULL AND at < :before")
+        .param("before", before).query(String.class).list();
+    try {
+      for (String name : names) Files.deleteIfExists(dir.resolve(name + ".jpg"));
+    } catch (IOException e) {
+      throw new UncheckedIOException(e); // the rows keep their names, so the next run tries again
+    }
+    store.db.sql("UPDATE punch SET selfie = NULL WHERE tenant_id = :tenant AND selfie IS NOT NULL AND at < :before")
+        .param("before", before).update();
+    return days;
   }
 }

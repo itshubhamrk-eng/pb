@@ -2,6 +2,7 @@ package com.staffbook.payroll;
 
 import static com.staffbook.common.Errors.bad;
 import static com.staffbook.common.Errors.conflict;
+import static com.staffbook.common.Errors.missing;
 
 import com.staffbook.common.Audit;
 import com.staffbook.common.Notices;
@@ -57,8 +58,11 @@ class PayrollController {
   void add(@PathVariable YearMonth month, @Valid @RequestBody NewAdjustment a) {
     var staff = store.staff(a.staffId());
     draft(a.staffId(), month);
-    store.db.sql("INSERT INTO adjustment (staff_id, pay_month, kind, amount, reason) VALUES (?, ?, ?, ?, ?)")
-        .params(a.staffId(), month.toString(), a.kind(), a.amount(), a.reason().trim()).update();
+    store.db.sql("""
+        INSERT INTO adjustment (tenant_id, staff_id, pay_month, kind, amount, reason)
+        VALUES (:tenant, :staff, :month, :kind, :amount, :reason)""")
+        .param("staff", a.staffId()).param("month", month.toString()).param("kind", a.kind())
+        .param("amount", a.amount()).param("reason", a.reason().trim()).update();
     store.changed();
     audit.log(a.kind().toLowerCase() + ".added", staff.name(), month + ", " + a.amount() + ", " + a.reason().trim());
   }
@@ -66,18 +70,18 @@ class PayrollController {
   @DeleteMapping("/adjustments/{id}")
   @Transactional
   void remove(@PathVariable long id) {
-    var row = store.db.sql("SELECT staff_id, pay_month, kind, amount, reason FROM adjustment WHERE id = ?").param(id)
-        .query().listOfRows().stream().findFirst().orElseThrow(() -> bad("That entry no longer exists"));
+    var row = store.db.sql("SELECT staff_id, pay_month, kind, amount, reason FROM adjustment WHERE tenant_id = :tenant AND id = :id")
+        .param("id", id).query().listOfRows().stream().findFirst().orElseThrow(() -> missing("That entry no longer exists"));
     long staffId = ((Number) row.get("staff_id")).longValue();
     draft(staffId, YearMonth.parse((String) row.get("pay_month")));
-    store.db.sql("DELETE FROM adjustment WHERE id = ?").param(id).update();
+    store.db.sql("DELETE FROM adjustment WHERE tenant_id = :tenant AND id = :id").param("id", id).update();
     store.changed();
     audit.log("adjustment.removed", store.staff(staffId).name(), row);
   }
 
   /** One pay-run step at a time. */
   private void lockAll() {
-    store.db.sql("SELECT id FROM staff FOR UPDATE").query(Long.class).list();
+    store.db.sql("SELECT id FROM staff WHERE tenant_id = :tenant FOR UPDATE").query(Long.class).list();
   }
 
   /** Freezes every draft in the month and takes the advance recovery off the balances. */
@@ -91,13 +95,18 @@ class PayrollController {
       var p = r.slip();
       var d = p.days();
       store.db.sql("""
-          INSERT INTO payslips (staff_id, pay_month, status, base, overtime, bonus, fine, deduction, advance, net,
+          INSERT INTO payslips (tenant_id, staff_id, pay_month, status, base, overtime, bonus, fine, deduction, advance, net,
             present, late, half, absent, leave_days, ot_hours, worked_minutes, pf, esi, pt, employer_pf, employer_esi)
-          VALUES (?, ?, 'FINALISED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
-          .params(r.id(), month.toString(), p.base(), p.overtime(), p.bonus(), p.fine(), p.deduction(), p.advance(), p.net(),
-              d.present(), d.late(), d.half(), d.absent(), d.leave(), d.otHours(), p.workedMinutes(), p.pf(), p.esi(), p.pt(),
-              p.employerPf(), p.employerEsi()).update();
-      store.db.sql("UPDATE staff SET advance_balance = advance_balance - ? WHERE id = ?").params(p.advance(), r.id()).update();
+          VALUES (:tenant, :staff, :month, 'FINALISED', :base, :overtime, :bonus, :fine, :deduction, :advance, :net,
+            :present, :late, :half, :absent, :leave, :otHours, :workedMinutes, :pf, :esi, :pt, :employerPf, :employerEsi)""")
+          .param("staff", r.id()).param("month", month.toString()).param("base", p.base()).param("overtime", p.overtime())
+          .param("bonus", p.bonus()).param("fine", p.fine()).param("deduction", p.deduction())
+          .param("advance", p.advance()).param("net", p.net()).param("present", d.present()).param("late", d.late())
+          .param("half", d.half()).param("absent", d.absent()).param("leave", d.leave()).param("otHours", d.otHours())
+          .param("workedMinutes", p.workedMinutes()).param("pf", p.pf()).param("esi", p.esi()).param("pt", p.pt())
+          .param("employerPf", p.employerPf()).param("employerEsi", p.employerEsi()).update();
+      store.db.sql("UPDATE staff SET advance_balance = advance_balance - :advance WHERE tenant_id = :tenant AND id = :id")
+          .param("advance", p.advance()).param("id", r.id()).update();
       audit.log("salary.finalised", r.name(), month + ", net " + p.net());
     }
     store.changed();
@@ -108,14 +117,17 @@ class PayrollController {
   @Transactional
   void reopen(@PathVariable YearMonth month) {
     lockAll();
-    var rows = store.db.sql("SELECT staff_id, advance FROM payslips WHERE pay_month = ? AND status = 'FINALISED'")
-        .param(month.toString()).query().listOfRows();
+    var rows = store.db.sql("""
+        SELECT staff_id, advance FROM payslips
+        WHERE tenant_id = :tenant AND pay_month = :month AND status = 'FINALISED'""").param("month", month.toString())
+        .query().listOfRows();
     if (rows.isEmpty()) throw conflict("Nothing to reopen. Paid salaries stay locked.");
     for (var row : rows) {
-      store.db.sql("UPDATE staff SET advance_balance = advance_balance + ? WHERE id = ?")
-          .params(row.get("advance"), row.get("staff_id")).update();
+      store.db.sql("UPDATE staff SET advance_balance = advance_balance + :advance WHERE tenant_id = :tenant AND id = :id")
+          .param("advance", row.get("advance")).param("id", row.get("staff_id")).update();
     }
-    store.db.sql("DELETE FROM payslips WHERE pay_month = ? AND status = 'FINALISED'").param(month.toString()).update();
+    store.db.sql("DELETE FROM payslips WHERE tenant_id = :tenant AND pay_month = :month AND status = 'FINALISED'")
+        .param("month", month.toString()).update();
     store.changed();
     audit.log("salary.reopened", month.toString(), rows.size() + " payslips back to draft");
   }
@@ -125,10 +137,13 @@ class PayrollController {
   @Transactional
   void pay(@PathVariable YearMonth month) {
     lockAll();
-    var people = store.db.sql("SELECT staff_id FROM payslips WHERE pay_month = ? AND status = 'FINALISED'")
-        .param(month.toString()).query(Long.class).list();
-    int paid = store.db.sql("UPDATE payslips SET status = 'PAID', paid_on = ? WHERE pay_month = ? AND status = 'FINALISED'")
-        .params(LocalDate.now(clock), month.toString()).update();
+    var people = store.db.sql("""
+        SELECT staff_id FROM payslips WHERE tenant_id = :tenant AND pay_month = :month AND status = 'FINALISED'""")
+        .param("month", month.toString()).query(Long.class).list();
+    int paid = store.db.sql("""
+        UPDATE payslips SET status = 'PAID', paid_on = :today
+        WHERE tenant_id = :tenant AND pay_month = :month AND status = 'FINALISED'""")
+        .param("today", LocalDate.now(clock)).param("month", month.toString()).update();
     if (paid == 0) throw conflict("Finalise the month first");
     for (long id : people) notices.send(id, "SALARY_PAID", month.toString());
     store.changed();

@@ -2,11 +2,17 @@ package com.staffbook.employee;
 
 import static com.staffbook.common.Errors.bad;
 import static com.staffbook.common.Errors.conflict;
+import static com.staffbook.common.Errors.missing;
 
 import com.staffbook.common.Audit;
 import com.staffbook.common.Store;
 import com.staffbook.identity.AuthController;
+import com.staffbook.identity.Members;
+import com.staffbook.identity.WebSetup;
 import com.staffbook.payroll.PayrollService;
+import com.staffbook.tenancy.Caller;
+import com.staffbook.tenancy.Role;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.time.Clock;
@@ -14,6 +20,8 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -52,8 +60,13 @@ class EmployeeController {
   private final PasswordEncoder encoder;
   private final Audit audit;
   private final Clock clock;
+  private final WebSetup web;
+  private final Members members;
 
-  EmployeeController(Store store, PayrollService payroll, PasswordEncoder encoder, Audit audit, Clock clock) {
+  EmployeeController(Store store, PayrollService payroll, PasswordEncoder encoder, Audit audit, Clock clock, WebSetup web,
+      Members members) {
+    this.web = web;
+    this.members = members;
     this.store = store;
     this.payroll = payroll;
     this.encoder = encoder;
@@ -65,14 +78,28 @@ class EmployeeController {
     return value == null ? "" : value.trim();
   }
 
+  /** The membership of this staff member's login, if they have one. */
+  private Optional<Members.Membership> login(long staffId) {
+    return members.ofStaff(store.db.tenant(), staffId);
+  }
+
+  /** A manager's branch is the one on their staff record. */
+  private void manages(Members.Membership m, Long branchId) {
+    members.setBranches(m.id(), m.tenantId(), branchId == null ? Set.of() : Set.of(branchId));
+  }
+
   private void save(long id, Details d) {
-    if (d.shiftId() != null && store.shifts().stream().noneMatch(s -> s.id() == d.shiftId())) throw bad("Unknown shift");
-    if (d.branchId() != null && store.branches().stream().noneMatch(b -> b.id() == d.branchId())) throw bad("Unknown branch");
+    if (d.shiftId() != null && store.shifts().stream().noneMatch(s -> s.id() == d.shiftId())) throw missing("Unknown shift");
+    if (d.branchId() != null && store.branches().stream().noneMatch(b -> b.id() == d.branchId())) throw missing("Unknown branch");
     store.db.sql("""
-        UPDATE staff SET name = ?, job = ?, phone = ?, address = ?, joining_date = ?, emergency_name = ?,
-          emergency_phone = ?, shift_id = ?, branch_id = ? WHERE id = ?""")
-        .params(d.name().trim(), d.job().trim(), text(d.phone()), text(d.address()), d.joiningDate(),
-            text(d.emergencyName()), text(d.emergencyPhone()), d.shiftId(), d.branchId(), id).update();
+        UPDATE staff SET name = :name, job = :job, phone = :phone, address = :address, joining_date = :joined,
+          emergency_name = :emergencyName, emergency_phone = :emergencyPhone, shift_id = :shift, branch_id = :branch
+        WHERE tenant_id = :tenant AND id = :id""")
+        .param("name", d.name().trim()).param("job", d.job().trim()).param("phone", text(d.phone()))
+        .param("address", text(d.address())).param("joined", d.joiningDate())
+        .param("emergencyName", text(d.emergencyName())).param("emergencyPhone", text(d.emergencyPhone()))
+        .param("shift", d.shiftId()).param("branch", d.branchId()).param("id", id).update();
+    login(id).filter(m -> m.role() == Role.MANAGER).ifPresent(m -> manages(m, d.branchId()));
     store.changed();
   }
 
@@ -80,8 +107,9 @@ class EmployeeController {
   @Transactional
   Store.Staff add(@Valid @RequestBody NewStaff s) {
     var key = new GeneratedKeyHolder();
-    store.db.sql("INSERT INTO staff (name, job, pay_type, rate) VALUES (?, ?, ?, ?)")
-        .params(s.details().name().trim(), s.details().job().trim(), s.pay().type(), s.pay().rate()).update(key);
+    store.db.sql("INSERT INTO staff (tenant_id, name, job, pay_type, rate) VALUES (:tenant, :name, :job, :type, :rate)")
+        .param("name", s.details().name().trim()).param("job", s.details().job().trim())
+        .param("type", s.pay().type()).param("rate", s.pay().rate()).update(key);
     long id = key.getKey().longValue();
     save(id, s.details());
     audit.log("staff.added", s.details().name(), s.pay().type() + " " + s.pay().rate());
@@ -104,22 +132,24 @@ class EmployeeController {
     var out = new LinkedHashMap<String, Object>();
     out.put("staff", staff);
     out.put("net", payroll.forStaff(id, YearMonth.now(clock)).slip());
-    out.put("starting", store.db.sql("SELECT pay_type AS type, rate FROM staff WHERE id = ?").param(id).query().singleRow());
+    out.put("starting", store.db.sql("SELECT pay_type AS type, rate FROM staff WHERE tenant_id = :tenant AND id = :id")
+        .param("id", id).query().singleRow());
     out.put("revisions", store.db.sql("""
         SELECT id, effective_month AS month, pay_type AS type, rate, reason FROM salary_revision
-        WHERE staff_id = ? ORDER BY effective_month DESC""").param(id).query().listOfRows());
-    out.put("consentAt", store.db.sql("SELECT DATE_FORMAT(consent_at, '%Y-%m-%d') FROM staff WHERE id = ?").param(id)
-        .query(String.class).optional().orElse(null));
-    out.put("manager", manager(id));
-    out.put("username", store.db.sql("SELECT username FROM users WHERE staff_id = ?").param(id)
-        .query(String.class).optional().orElse(null));
+        WHERE tenant_id = :tenant AND staff_id = :id ORDER BY effective_month DESC""").param("id", id).query().listOfRows());
+    out.put("consentAt", store.db.sql("SELECT DATE_FORMAT(consent_at, '%Y-%m-%d') FROM staff WHERE tenant_id = :tenant AND id = :id")
+        .param("id", id).query(String.class).optional().orElse(null));
+    var login = login(id);
+    out.put("manager", login.filter(m -> m.role() == Role.MANAGER).isPresent());
+    out.put("username", login.flatMap(m -> web.username(m.tenantId(), m.userId())).orElse(null));
     return out;
   }
 
   /** A finalised month is never re-priced, so a change must start after the last one. */
   private void notPaidFrom(long id, String month) {
     store.lock(id);
-    var last = store.db.sql("SELECT MAX(pay_month) FROM payslips WHERE staff_id = ?").param(id).query(String.class).optional();
+    var last = store.db.sql("SELECT MAX(pay_month) FROM payslips WHERE tenant_id = :tenant AND staff_id = :id")
+        .param("id", id).query(String.class).optional();
     if (last.isPresent() && month.compareTo(last.get()) <= 0)
       throw conflict("Salary is already finalised up to " + last.get() + ". Start the change after that month.");
   }
@@ -133,9 +163,11 @@ class EmployeeController {
     notPaidFrom(id, month);
     String reason = r.reason().trim();
     store.db.sql("""
-        INSERT INTO salary_revision (staff_id, effective_month, pay_type, rate, reason) VALUES (?, ?, ?, ?, ?)
-        ON DUPLICATE KEY UPDATE pay_type = ?, rate = ?, reason = ?""")
-        .params(id, month, r.type(), r.rate(), reason, r.type(), r.rate(), reason).update();
+        INSERT INTO salary_revision (tenant_id, staff_id, effective_month, pay_type, rate, reason)
+        VALUES (:tenant, :staff, :month, :type, :rate, :reason)
+        ON DUPLICATE KEY UPDATE pay_type = :type, rate = :rate, reason = :reason""")
+        .param("staff", id).param("month", month).param("type", r.type()).param("rate", r.rate()).param("reason", reason)
+        .update();
     store.changed();
     audit.log("salary.changed", staff.name(), "from " + month + ": " + r.type() + " " + r.rate() + ", " + reason);
   }
@@ -143,10 +175,12 @@ class EmployeeController {
   @DeleteMapping("/{id}/salary/{revision}")
   @Transactional
   void removeRevision(@PathVariable long id, @PathVariable long revision) {
-    var row = store.db.sql("SELECT effective_month, pay_type, rate FROM salary_revision WHERE id = ? AND staff_id = ?")
-        .params(revision, id).query().listOfRows().stream().findFirst().orElseThrow(() -> bad("That change no longer exists"));
+    var row = store.db.sql("""
+        SELECT effective_month, pay_type, rate FROM salary_revision
+        WHERE tenant_id = :tenant AND id = :id AND staff_id = :staff""").param("id", revision).param("staff", id)
+        .query().listOfRows().stream().findFirst().orElseThrow(() -> missing("That change no longer exists"));
     notPaidFrom(id, (String) row.get("effective_month"));
-    store.db.sql("DELETE FROM salary_revision WHERE id = ?").param(revision).update();
+    store.db.sql("DELETE FROM salary_revision WHERE tenant_id = :tenant AND id = :id").param("id", revision).update();
     store.changed();
     audit.log("salary.change-removed", store.staff(id).name(), row);
   }
@@ -159,8 +193,9 @@ class EmployeeController {
     LocalDate day = exit.exitDate() == null ? LocalDate.now(clock) : exit.exitDate();
     if (day.isAfter(LocalDate.now(clock))) throw bad("Exit date is in the future");
     if (staff.joiningDate() != null && day.isBefore(staff.joiningDate())) throw bad("Exit date is before joining date");
-    store.db.sql("UPDATE staff SET active = FALSE, exit_date = ? WHERE id = ?").params(day, id).update();
-    store.db.sql("DELETE FROM users WHERE staff_id = ?").param(id).update();
+    store.db.sql("UPDATE staff SET active = FALSE, exit_date = :day WHERE tenant_id = :tenant AND id = :id")
+        .param("day", day).param("id", id).update();
+    login(id).ifPresent(m -> members.remove(m.tenantId(), m.userId()));
     store.changed();
     audit.log("staff.deactivated", staff.name(), "exit date " + day);
   }
@@ -169,7 +204,8 @@ class EmployeeController {
   @Transactional
   void activate(@PathVariable long id) {
     var staff = store.staff(id);
-    store.db.sql("UPDATE staff SET active = TRUE, exit_date = NULL WHERE id = ?").param(id).update();
+    store.db.sql("UPDATE staff SET active = TRUE, exit_date = NULL WHERE tenant_id = :tenant AND id = :id")
+        .param("id", id).update();
     store.changed();
     audit.log("staff.activated", staff.name(), "was out since " + staff.exitDate());
   }
@@ -179,10 +215,15 @@ class EmployeeController {
   void advance(@PathVariable long id, @Valid @RequestBody Advance a) {
     var staff = store.staff(id);
     if (!staff.active()) throw bad("This person has left");
-    store.db.sql("INSERT INTO advances (staff_id, amount, installment, given_on) VALUES (?, ?, ?, ?)")
-        .params(id, a.amount(), a.installment(), LocalDate.now(clock)).update();
-    store.db.sql("UPDATE staff SET advance_balance = advance_balance + ?, installment = ? WHERE id = ?")
-        .params(a.amount(), a.installment(), id).update();
+    store.db.sql("""
+        INSERT INTO advances (tenant_id, staff_id, amount, installment, given_on)
+        VALUES (:tenant, :staff, :amount, :installment, :today)""")
+        .param("staff", id).param("amount", a.amount()).param("installment", a.installment())
+        .param("today", LocalDate.now(clock)).update();
+    store.db.sql("""
+        UPDATE staff SET advance_balance = advance_balance + :amount, installment = :installment
+        WHERE tenant_id = :tenant AND id = :id""")
+        .param("amount", a.amount()).param("installment", a.installment()).param("id", id).update();
     store.changed();
     audit.log("advance.given", staff.name(), a.amount() + ", recover " + a.installment() + " a month");
   }
@@ -191,44 +232,50 @@ class EmployeeController {
   @PutMapping("/{id}/payroll-details")
   void payrollDetails(@PathVariable long id, @Valid @RequestBody PayrollDetails d) {
     var staff = store.staff(id);
-    store.db.sql("UPDATE staff SET pf = ?, esi = ?, uan = ?, esi_number = ?, bank_account = ?, ifsc = ?, upi = ? WHERE id = ?")
-        .params(d.pf(), d.esi(), text(d.uan()), text(d.esiNumber()), text(d.bankAccount()), text(d.ifsc()), text(d.upi()), id)
+    store.db.sql("""
+        UPDATE staff SET pf = :pf, esi = :esi, uan = :uan, esi_number = :esiNumber, bank_account = :account, ifsc = :ifsc,
+          upi = :upi WHERE tenant_id = :tenant AND id = :id""")
+        .param("pf", d.pf()).param("esi", d.esi()).param("uan", text(d.uan())).param("esiNumber", text(d.esiNumber()))
+        .param("account", text(d.bankAccount())).param("ifsc", text(d.ifsc())).param("upi", text(d.upi())).param("id", id)
         .update();
     store.changed();
     audit.log("payroll-details.changed", staff.name(), "PF " + (d.pf() ? "on" : "off") + ", ESI " + (d.esi() ? "on" : "off"));
   }
 
-  private boolean manager(long id) {
-    return store.db.sql("SELECT manager FROM users WHERE staff_id = ?").param(id).query(Boolean.class).optional().orElse(false);
-  }
-
   /**
    * A manager approves check-ins and leave and edits attendance for the others in their branch, and sees no salaries.
-   * The change ends their open sessions, so it applies from their next login.
+   * On the web the change ends their open sessions, so it applies from their next login. The app needs no such thing: the
+   * role is read on every request.
    */
   @PutMapping("/{id}/manager")
-  void manager(@PathVariable long id, @RequestBody Manager m) {
+  @Transactional
+  void manager(@PathVariable long id, @RequestBody Manager m, Caller caller, HttpServletRequest req) {
     var staff = store.staff(id);
-    int changed = store.db.sql("UPDATE users SET manager = ?, stamp = ? WHERE staff_id = ?")
-        .params(m.manager(), ThreadLocalRandom.current().nextLong(), id).update();
-    if (changed == 0) throw bad("Give this person a login first");
+    var login = login(id).orElseThrow(() -> bad("Give this person a login first"));
+    members.setRole(login.id(), m.manager() ? Role.MANAGER : Role.STAFF);
+    manages(login, m.manager() ? staff.branchId() : null);
+    if (web.managesLogins(caller, req)) web.endSessions(login.userId());
     audit.log(m.manager() ? "manager.set" : "manager.removed", staff.name(), "");
   }
 
   /** Creates the staff login, or replaces the one this person already has. */
   @PutMapping("/{id}/login")
   @Transactional
-  void login(@PathVariable long id, @RequestBody AuthController.Credentials c) {
+  void login(@PathVariable long id, @RequestBody AuthController.Credentials c, Caller caller, HttpServletRequest req) {
+    web.requireWebSession(caller, req);
     var staff = store.staff(id);
     if (!staff.active()) throw bad("This person has left");
     c.check();
-    int taken = store.db.sql("SELECT COUNT(*) FROM users WHERE username = ? AND (staff_id IS NULL OR staff_id <> ?)")
-        .params(c.name(), id).query(Integer.class).single();
-    if (taken > 0) throw bad("Username is taken");
-    boolean manager = manager(id);
-    store.db.sql("DELETE FROM users WHERE staff_id = ?").param(id).update();
-    store.db.sql("INSERT INTO users (username, password_hash, role, staff_id, stamp, manager) VALUES (?, ?, 'STAFF', ?, ?, ?)")
-        .params(c.name(), encoder.encode(c.password()), id, ThreadLocalRandom.current().nextLong(), manager).update();
+    var login = login(id);
+    if (web.taken(c.name(), login.map(Members.Membership::userId).orElse(0L))) throw bad("Username is taken");
+    String hash = encoder.encode(c.password());
+    long stamp = ThreadLocalRandom.current().nextLong(); // ends the sessions of the login being replaced
+    if (login.isPresent()) {
+      // The same person, so their membership and role stay.
+      web.replaceUser(login.get().userId(), c.name(), hash, stamp);
+    } else {
+      members.add(store.db.tenant(), web.addUser(c.name(), hash, stamp), Role.STAFF, id);
+    }
     audit.log("login.set", staff.name(), "username " + c.name());
   }
 }

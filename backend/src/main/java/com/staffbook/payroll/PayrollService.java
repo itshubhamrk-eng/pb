@@ -41,8 +41,8 @@ public class PayrollService {
         SELECT COALESCE(SUM(status = 'P'), 0), COALESCE(SUM(status = 'L'), 0), COALESCE(SUM(status = 'H'), 0),
                COALESCE(SUM(status = 'A'), 0), COALESCE(SUM(status = 'V'), 0), COALESCE(SUM(ot_hours), 0),
                COALESCE(SUM(CASE WHEN status IN ('P', 'L', 'H') THEN worked_minutes END), 0)
-        FROM attendance WHERE staff_id = ? AND work_date BETWEEN ? AND ?""")
-        .params(s.id(), month.atDay(1), month.atEndOfMonth())
+        FROM attendance WHERE tenant_id = :tenant AND staff_id = :staff AND work_date BETWEEN :from AND :to""")
+        .param("staff", s.id()).param("from", month.atDay(1)).param("to", month.atEndOfMonth())
         .query((r, i) -> Payroll.slip(s.type(), s.rate(), s.advance(), s.installment(), store.settings().lateFine(),
             new Payroll.Days(r.getInt(1), r.getInt(2), r.getInt(3), r.getInt(4), r.getInt(5), r.getDouble(6)),
             employedDays(s.joiningDate(), s.exitDate(), month), total(list, "BONUS"), total(list, "DEDUCTION"), r.getInt(7), statutory(s)))
@@ -64,8 +64,10 @@ public class PayrollService {
   }
 
   private List<Adjustment> adjustments(long staffId, YearMonth month) {
-    return store.db.sql("SELECT id, kind, amount, reason FROM adjustment WHERE staff_id = ? AND pay_month = ? ORDER BY id")
-        .params(staffId, month.toString()).query(Adjustment.class).list();
+    return store.db.sql("""
+        SELECT id, kind, amount, reason FROM adjustment
+        WHERE tenant_id = :tenant AND staff_id = :staff AND pay_month = :month ORDER BY id""")
+        .param("staff", staffId).param("month", month.toString()).query(Adjustment.class).list();
   }
 
   private static int total(List<Adjustment> list, String kind) {
@@ -75,7 +77,8 @@ public class PayrollService {
   /** s must carry the salary for that month, as Store.everyone(month) returns it. */
   private Row row(Store.Staff s, YearMonth month) {
     var list = adjustments(s.id(), month);
-    var saved = store.db.sql("SELECT * FROM payslips WHERE staff_id = ? AND pay_month = ?").params(s.id(), month.toString())
+    var saved = store.db.sql("SELECT * FROM payslips WHERE tenant_id = :tenant AND staff_id = :staff AND pay_month = :month")
+        .param("staff", s.id()).param("month", month.toString())
         .query((r, i) -> new Saved(r.getString("status"), r.getObject("paid_on", LocalDate.class),
             new Payroll.Slip(r.getInt("base"), r.getInt("overtime"), r.getInt("bonus"), r.getInt("fine"),
                 r.getInt("deduction"), r.getInt("advance"), r.getInt("net"),

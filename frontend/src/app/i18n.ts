@@ -5,6 +5,16 @@ const HI: Record<string, string> = {
   'Username': 'यूज़रनेम',
   'Password': 'पासवर्ड',
   'Log in': 'लॉग इन करें',
+  'Attendance and salary for your team': 'आपकी टीम की हाज़िरी और वेतन',
+  'Log in to your account': 'अपने खाते में लॉग इन करें',
+  'Create the owner account': 'मालिक का खाता बनाएँ',
+  'Create account': 'खाता बनाएँ',
+  'Show': 'दिखाएँ',
+  'Hide': 'छिपाएँ',
+  'First time here. This account runs the business: use 8 or more characters for the password. Staff get their own logins from you later.':
+    'पहली बार। यह खाता कारोबार चलाता है: पासवर्ड में 8 या ज़्यादा अक्षर रखें। स्टाफ़ को उनके लॉगिन आप बाद में देंगे।',
+  'Forgot your password? Staff: ask the owner for a new one. Owner: reset it on the server computer.':
+    'पासवर्ड भूल गए? स्टाफ़: मालिक से नया पासवर्ड माँगें। मालिक: सर्वर कंप्यूटर पर रीसेट करें।',
   'Log out': 'लॉग आउट',
   'Not checked in': 'चेक-इन नहीं किया',
   'Waiting for owner approval': 'मालिक की मंज़ूरी का इंतज़ार है',

@@ -4,9 +4,11 @@ import static com.staffbook.common.Errors.conflict;
 
 import com.staffbook.common.Audit;
 import com.staffbook.common.Notices;
+import com.staffbook.common.Scope;
 import com.staffbook.common.Store;
 import com.staffbook.payroll.Payroll;
 import com.staffbook.payroll.PayrollService;
+import com.staffbook.tenancy.Caller;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -16,12 +18,9 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.core.Authentication;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
-import org.springframework.web.server.ResponseStatusException;
 
 /** What a staff member can see and do: only their own records. */
 @RestController
@@ -34,6 +33,7 @@ class MeController {
   private record Open(LocalDate date, String in) {}
 
   private final Store store;
+  private final Scope scope;
   private final AttendanceService attendance;
   private final SelfieStore selfies;
   private final LeaveService leave;
@@ -43,7 +43,8 @@ class MeController {
   private final Clock clock;
 
   MeController(Store store, AttendanceService attendance, SelfieStore selfies, LeaveService leave, Notices notices,
-      PayrollService payroll, Audit audit, Clock clock) {
+      PayrollService payroll, Audit audit, Clock clock, Scope scope) {
+    this.scope = scope;
     this.leave = leave;
     this.notices = notices;
     this.selfies = selfies;
@@ -52,13 +53,6 @@ class MeController {
     this.attendance = attendance;
     this.audit = audit;
     this.clock = clock;
-  }
-
-  private Store.Staff self(Authentication auth) {
-    // Read from the database each time, so a removed or replaced login stops working at once.
-    long id = store.db.sql("SELECT staff_id FROM users WHERE username = ? AND role = 'STAFF'").param(auth.getName())
-        .query(Long.class).optional().orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Log in again"));
-    return store.staff(id);
   }
 
   private String now() {
@@ -78,8 +72,8 @@ class MeController {
   }
 
   @GetMapping
-  Map<String, Object> me(Authentication auth) {
-    var staff = self(auth);
+  Map<String, Object> me(Caller caller) {
+    var staff = scope.self(caller);
     var open = open(staff.id());
     LocalDate date = open != null ? open.date() : LocalDate.now(clock);
     var shift = store.shiftOf(staff);
@@ -93,29 +87,31 @@ class MeController {
     out.put("selfieDays", store.settings().selfieDays());
     out.put("leave", leave.summary(staff.id()));
     out.put("notices", notices.latest(staff.id()));
-    out.put("slips", store.db.sql("SELECT pay_month AS month, base, overtime, bonus, fine, pf, esi, pt, deduction, advance, net FROM payslips WHERE staff_id = ? AND status = 'PAID' ORDER BY pay_month DESC")
-        .param(staff.id()).query().listOfRows());
+    out.put("slips", store.db.sql("""
+        SELECT pay_month AS month, base, overtime, bonus, fine, pf, esi, pt, deduction, advance, net FROM payslips
+        WHERE tenant_id = :tenant AND staff_id = :staff AND status = 'PAID' ORDER BY pay_month DESC""")
+        .param("staff", staff.id()).query().listOfRows());
     return out;
   }
 
   private boolean consented(long staffId) {
-    return store.db.sql("SELECT COUNT(*) FROM staff WHERE id = ? AND consent_at IS NOT NULL").param(staffId)
-        .query(Integer.class).single() > 0;
+    return store.db.sql("SELECT COUNT(*) FROM staff WHERE tenant_id = :tenant AND id = :id AND consent_at IS NOT NULL")
+        .param("id", staffId).query(Integer.class).single() > 0;
   }
 
   /** The staff member agrees that selfies, location and times are saved. Needed once, before the first check-in. */
   @PostMapping("/consent")
-  Map<String, Object> consent(Authentication auth) {
-    var staff = self(auth);
-    int changed = store.db.sql("UPDATE staff SET consent_at = ? WHERE id = ? AND consent_at IS NULL")
-        .params(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC), staff.id()).update();
+  Map<String, Object> consent(Caller caller) {
+    var staff = scope.self(caller);
+    int changed = store.db.sql("UPDATE staff SET consent_at = :now WHERE tenant_id = :tenant AND id = :id AND consent_at IS NULL")
+        .param("now", LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC)).param("id", staff.id()).update();
     if (changed > 0) audit.log("consent.given", staff.name(), "selfie, location and time");
-    return me(auth);
+    return me(caller);
   }
 
   @GetMapping("/payslips/{month}")
-  ResponseEntity<byte[]> payslip(Authentication auth, @PathVariable YearMonth month) {
-    return payroll.payslipPdf(self(auth).id(), month, true);
+  ResponseEntity<byte[]> payslip(Caller caller, @PathVariable YearMonth month) {
+    return payroll.payslipPdf(scope.self(caller).id(), month, true);
   }
 
   /** Metres from where this person is meant to check in, or null when either place is unknown. */
@@ -126,16 +122,19 @@ class MeController {
   }
 
   private void punch(long staffId, LocalDate date, String kind, Location here, Long away, String selfie) {
-    store.db.sql("INSERT INTO punch (staff_id, at, work_date, kind, lat, lng, away_m, selfie) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-        .params(staffId, LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC), date, kind, here.lat(), here.lng(), away,
-            selfie).update();
+    store.db.sql("""
+        INSERT INTO punch (tenant_id, staff_id, at, work_date, kind, lat, lng, away_m, selfie)
+        VALUES (:tenant, :staff, :at, :day, :kind, :lat, :lng, :away, :selfie)""")
+        .param("staff", staffId).param("at", LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC)).param("day", date)
+        .param("kind", kind).param("lat", here.lat()).param("lng", here.lng()).param("away", away)
+        .param("selfie", selfie).update();
   }
 
   /** Time, distance and lateness are worked out here, not taken from the phone. */
   @PostMapping("/checkin")
   @Transactional
-  Map<String, Object> checkIn(Authentication auth, @RequestBody Location here) {
-    var staff = self(auth);
+  Map<String, Object> checkIn(Caller caller, @RequestBody Location here) {
+    var staff = scope.self(caller);
     if (!consented(staff.id())) throw conflict("Agree to the notice first");
     LocalDate today = LocalDate.now(clock);
     var mark = store.mark(staff.id(), today);
@@ -149,20 +148,22 @@ class MeController {
     String note = near ? null : at + (away == null ? ", location not verified" : ", " + away + " m from shop");
     String status = near ? attendance.statusFor(staff, today, at, null) : null;
     store.db.sql("""
-        INSERT INTO attendance (staff_id, work_date, status, check_in, requested_at, pending_note) VALUES (?, ?, ?, ?, ?, ?)
-        ON DUPLICATE KEY UPDATE status = ?, check_in = ?, requested_at = ?, pending_note = ?, check_out = NULL,
-          worked_minutes = NULL""")
-        .params(staff.id(), today, status, near ? at : null, at, note, status, near ? at : null, at, note).update();
+        INSERT INTO attendance (tenant_id, staff_id, work_date, status, check_in, requested_at, pending_note)
+        VALUES (:tenant, :staff, :day, :status, :in, :at, :note)
+        ON DUPLICATE KEY UPDATE status = :status, check_in = :in, requested_at = :at, pending_note = :note,
+          check_out = NULL, worked_minutes = NULL""")
+        .param("staff", staff.id()).param("day", today).param("status", status).param("in", near ? at : null)
+        .param("at", at).param("note", note).update();
     punch(staff.id(), today, "IN", here, away, selfie);
     store.changed();
     audit.log("checkin", staff.name(), near ? at : note);
-    return me(auth);
+    return me(caller);
   }
 
   @PostMapping("/checkout")
   @Transactional
-  Map<String, Object> checkOut(Authentication auth, @RequestBody Location here) {
-    var staff = self(auth);
+  Map<String, Object> checkOut(Caller caller, @RequestBody Location here) {
+    var staff = scope.self(caller);
     var open = open(staff.id());
     if (open == null) throw conflict("You are not checked in");
     if (store.isFinal(staff.id(), open.date())) throw conflict("Salary for this month is finalised");
@@ -173,11 +174,14 @@ class MeController {
     // Only a status that came from checking in is recalculated; an owner's entry stays.
     if (mark.get("note") == null && ("P".equals(status) || "L".equals(status)))
       status = attendance.statusFor(staff, open.date(), open.in(), at);
-    store.db.sql("UPDATE attendance SET check_out = ?, worked_minutes = ?, status = ? WHERE staff_id = ? AND work_date = ?")
-        .params(at, WorkTime.between(open.in(), at), status, staff.id(), open.date()).update();
+    store.db.sql("""
+        UPDATE attendance SET check_out = :at, worked_minutes = :worked, status = :status
+        WHERE tenant_id = :tenant AND staff_id = :staff AND work_date = :day""")
+        .param("at", at).param("worked", WorkTime.between(open.in(), at)).param("status", status)
+        .param("staff", staff.id()).param("day", open.date()).update();
     punch(staff.id(), open.date(), "OUT", here, away, null);
     store.changed();
     audit.log("checkout", staff.name(), at + (away == null ? "" : ", " + away + " m from shop"));
-    return me(auth);
+    return me(caller);
   }
 }
